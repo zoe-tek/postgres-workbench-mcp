@@ -8,7 +8,6 @@ An independent fork of [Crystal DBA’s Postgres MCP Pro](https://github.com/cry
 
 <div class="toc">
   <a href="#overview">Overview</a> •
-  <a href="#demo">Demo</a> •
   <a href="#quick-start">Quick Start</a> •
   <a href="#technical-notes">Technical Notes</a> •
   <a href="#mcp-server-api">MCP API</a> •
@@ -38,24 +37,6 @@ Postgres Workbench MCP supports the [Standard Input/Output (stdio)](https://mode
 The SSE and Streamable HTTP transports have no authentication; see [SSE Transport](#sse-transport) before exposing them on a network.
 
 For additional background on the original project, see [Crystal DBA’s launch post](https://www.crystaldba.ai/blog/post/announcing-postgres-mcp-server-pro).
-
-## Demo
-
-*From Unusable to Lightning Fast*
-- **Challenge:** We generated a movie app using an AI assistant, but the SQLAlchemy ORM code ran painfully slow.
-- **Solution:** Using Postgres Workbench MCP with Cursor, we fixed the performance issues in minutes.
-
-What we did:
-- 🚀 Fixed performance - including ORM queries, indexing, and caching
-- 🛠️ Fixed a broken page - by prompting the agent to explore the data, fix queries, and add related content.
-- 🧠 Improved the top movies - by exploring the data and fixing the ORM query to surface more relevant results.
-
-See the video below or read the [play-by-play](examples/movie-app.md).
-
-https://github.com/user-attachments/assets/24e05745-65e9-4998-b877-a368f1eadc13
-
-
-
 
 ## Quick Start
 
