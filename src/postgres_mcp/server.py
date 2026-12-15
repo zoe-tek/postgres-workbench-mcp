@@ -62,6 +62,7 @@ class AccessMode(str, Enum):
 # Global variables
 db_connection = DbConnPool()
 current_access_mode = AccessMode.RESTRICTED
+llm_advisor_enabled = False
 shutdown_in_progress = False
 
 
@@ -435,6 +436,11 @@ async def execute_sql(
         raise ToolError(str(e)) from e
 
 
+def check_advisor_method(method: str) -> None:
+    if method == "llm" and not llm_advisor_enabled:
+        raise ToolError("LLM index analysis is disabled. Use method='dta' or ask the server administrator to enable --enable-llm-advisor.")
+
+
 @mcp.tool(
     description="Analyze frequently executed queries in the database and recommend optimal indexes",
     annotations=ToolAnnotations(
@@ -448,6 +454,7 @@ async def analyze_workload_indexes(
     method: Literal["dta", "llm"] = Field(description="Method to use for analysis", default="dta"),
 ) -> ResponseType:
     """Analyze frequently executed queries in the database and recommend optimal indexes."""
+    check_advisor_method(method)
     try:
         sql_driver = await get_sql_driver()
         if method == "dta":
@@ -476,6 +483,7 @@ async def analyze_query_indexes(
     method: Literal["dta", "llm"] = Field(description="Method to use for analysis", default="dta"),
 ) -> ResponseType:
     """Analyze a list of SQL queries and recommend optimal indexes."""
+    check_advisor_method(method)
     if len(queries) == 0:
         return format_error_response("Please provide a non-empty list of queries to analyze.")
     if len(queries) > MAX_NUM_INDEX_TUNING_QUERIES:
@@ -615,7 +623,14 @@ async def main():
         "HTTP 421. May be repeated.",
     )
 
+    parser.add_argument(
+        "--enable-llm-advisor",
+        action="store_true",
+        help="Allow index tools to send query text, plans and index details to the configured OpenAI endpoint when method=llm is requested",
+    )
     args = parser.parse_args()
+    global llm_advisor_enabled
+    llm_advisor_enabled = args.enable_llm_advisor
 
     # Store the access mode in the global variable
     global current_access_mode
