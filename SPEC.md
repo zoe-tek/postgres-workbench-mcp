@@ -415,17 +415,12 @@ Rows marked † come from a code review and have not been confirmed by a test.
 | `HLTH-4` | Quoted object names are mishandled in health checks. | #109 |
 | `COMPAT-1` | CI runs one Python version. | #204, #205 |
 | `SUP-1` | GitHub reports a large backlog of dependency alerts on the default branch, some critical. None has been triaged. | |
-| `SUP-2` | CI installs without requiring the lock file to be current. † | |
-| `SUP-3` | The release recipe in the `justfile` builds the Python package locally. The Docker workflow can be started by hand from any branch with any version string, and always moves the `latest` tag. | |
 | `IF-5` | Inside the Docker image the entrypoint binds SSE to all interfaces without being asked. The README now tells operators to publish the port on loopback only. | |
 | `ARCH-1` | `server.py` contains the schema discovery queries and logic. | |
-| `QA-7` | Database tests are skipped, not failed, when Docker or an image is unavailable, so the suite can pass without running them. | |
-| `QA-9` | No test calls the tools through an MCP client session. | #206, #207 |
 | `QA-3` | The read-only transaction is tested only against mocks. † | |
 | `DIST-4` | There has been no release since 0.3.0. | #162 |
 | `SAFE-12` | There is no private channel for reporting vulnerabilities. | #220, #242, #221 |
-| Documentation | The README names a tool (`analyze_query_workload`) that does not exist, says the project is maintained by Crystal DBA, and has an empty roadmap. It says restricted mode suits databases "exposed to untrusted users" and protects sensitive data, which contradicts the trust assumptions in section 4: the server assumes one trusted operator. Its supported Postgres versions are out of date. | #192, #156 |
-| Tooling | The `justfile` `test` and `dev` recipes point at paths that no longer exist. Ruff targets Python 3.9 although 3.12 is required. | #129 |
+| Tooling | Ruff targets Python 3.9 although 3.12 is required. | #129 |
 
 ## 12. Design trade-offs
 

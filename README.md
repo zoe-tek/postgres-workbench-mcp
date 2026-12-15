@@ -440,8 +440,7 @@ In the case of database tuning, we have well established algorithms, developed o
 Postgres Workbench MCP lets you combine the best of both worlds by pairing LLMs with classical optimization algorithms and other procedural tools.
 
 *How do you test Postgres Workbench MCP?*
-Testing is critical to ensuring that Postgres Workbench MCP is reliable and accurate.
-We are building out a suite of AI-generated adversarial workloads designed to challenge Postgres Workbench MCP and ensure it performs under a broad variety of scenarios.
+Release CI runs the test suite against each supported PostgreSQL version, including the index advisor tests. Native amd64 and arm64 runners exercise the Docker image with an MCP client and a disposable database.
 
 *What Postgres versions are supported?*
 PostgreSQL 15–19 are supported and tested. PostgreSQL 14 and earlier are outside the support policy.
@@ -449,12 +448,7 @@ PostgreSQL 15–19 are supported and tested. PostgreSQL 14 and earlier are outsi
 *Who created this project?*
 Crystal DBA created the upstream project. Postgres Workbench MCP is maintained independently.
 
-## Roadmap
-
-*TBD*
-
-You and your needs are a critical driver for what we build.
-Tell us what you want to see by opening an [issue](https://github.com/zoe-tek/postgres-workbench-mcp/issues) or a [pull request](https://github.com/zoe-tek/postgres-workbench-mcp/pulls).
+Suggest changes by opening an [issue](https://github.com/zoe-tek/postgres-workbench-mcp/issues) or a [pull request](https://github.com/zoe-tek/postgres-workbench-mcp/pulls).
 
 ## Technical Notes
 
@@ -475,7 +469,7 @@ Generating suggested indexes in Postgres Workbench MCP proceeds in several stage
 
     A query is a candidate for index tuning if it is a top resource consumer, either on a per-execution basis or in aggregate.
     At present, we use execution time as a proxy for cumulative resource consumption, but it may also make sense to look at specifics resources, e.g., the number of blocks accessed or the number of blocks read from disk.
-    The `analyze_query_workload` tool focuses on slow queries, using the mean time per execution with thresholds for execution count and mean execution time.
+    The `analyze_workload_indexes` tool focuses on slow queries, using the mean time per execution with thresholds for execution count and mean execution time.
     Agents may also call `get_top_queries`, which accepts a parameter for mean vs. total execution time, then pass these queries `analyze_query_indexes` to get index recommendations.
 
     Sophisticated index tuning systems use "workload compression" to produce a representative subset of queries that reflects the characteristics of the workload as a whole, reducing the problem for downstream algorithms.
@@ -643,19 +637,11 @@ We reject any SQL that contains `commit` or `rollback` statements.
 Helpfully, the popular Postgres stored procedure languages, including PL/pgSQL and PL/Python, do not allow for `COMMIT` or `ROLLBACK` statements.
 If you have unsafe stored procedure languages enabled on your database, then our read-only protections could be circumvented.
 
-At present, Postgres Workbench MCP provides two levels of protection for the database, one at either extreme of the convenience/safety spectrum.
-- "Unrestricted" provides maximum flexibility.
-It is suitable for development environments where speed and flexibility are paramount, and where there is no need to protect valuable or sensitive data.
-- "Restricted" provides a balance between flexibility and safety.
-It is suitable for production environments where the database is exposed to untrusted users, and where it is important to protect valuable or sensitive data.
+Run the server for a trusted administrator or a group of administrators who may all access the same data. Every client uses the configured PostgreSQL role. Grant that role read access only to the schemas and tables those administrators need.
 
-Unrestricted mode aligns with the approach of [Cursor's auto-run mode](https://docs.cursor.com/chat/tools#auto-run), where the AI agent operates with limited human oversight or approvals.
-We expect auto-run to be deployed in development environments where the consequences of mistakes are low, where databases do not contain valuable or sensitive data, and where they can be recreated or restored from backups when needed.
+Restricted mode is the default. It validates SQL against an allowlist and runs queries in read-only transactions with a 30-second statement timeout. Enable `--access-mode=unrestricted` only when administrators need the write privileges granted to the database role.
 
-We designed restricted mode to be conservative, erring on the side of safety even though it may be inconvenient.
-Restricted mode is limited to read-only operations, and we limit query execution time to prevent long-running queries from impacting system performance.
-We may add measures in the future to make sure that restricted mode is safe to use with production databases.
-
+For local access, use stdio. For HTTP access, the Kubernetes example uses administrator port forwarding. A shared network endpoint requires external authentication and controls that prevent direct access to the backend.
 
 ## Postgres Workbench MCP Development
 
