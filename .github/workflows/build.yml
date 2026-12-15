@@ -14,6 +14,7 @@ on:
   push:
     branches:
       - main
+      - "release/**"
     tags:
       - "v*"
     paths-ignore:
@@ -71,7 +72,7 @@ jobs:
               ;;
             workflow_dispatch) versions="$full"; mark_expr="" ;;
             push)
-              if [ "${{ github.ref_type }}" = "tag" ]; then versions="$full"; mark_expr=""; else versions="$fast"; fi
+              if [[ "$GITHUB_REF" == refs/tags/* || "$GITHUB_REF" == refs/heads/release/* ]]; then versions="$full"; mark_expr=""; else versions="$fast"; fi
               ;;
             *) versions="$fast" ;;
           esac
@@ -177,6 +178,35 @@ jobs:
           if [ "$PLAN" != "success" ]; then echo "plan job did not succeed"; exit 1; fi
           if [ "$RUN" = "false" ]; then echo "Run skipped: this commit already passed a full run."; exit 0; fi
           if [ "$LINT" != "success" ] || [ "$TEST" != "success" ]; then echo "lint or test did not succeed"; exit 1; fi
+
+  release:
+    needs: [plan, postgres-mcp-ci]
+    if: >-
+      needs.plan.outputs.run == 'true' && needs.plan.outputs.mark_expr == '' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event_name == 'push' && (github.ref_type == 'tag' || startsWith(github.ref, 'refs/heads/release/'))))
+    uses: ./.github/workflows/publish-image.yml
+    permissions:
+      contents: read
+      packages: write
+
+  pypi:
+    needs: release
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: python-distributions
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: python-checksums
+      - run: sha256sum -c python-sha256.txt
+      - uses: pypa/gh-action-pypi-publish@release/v1
 
   # Scheduled runs have nobody watching them, so a failure opens (or comments on) an issue.
   notify-failure:

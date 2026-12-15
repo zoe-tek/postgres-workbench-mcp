@@ -3,7 +3,7 @@ name: Native Docker image tests
 on:
   pull_request:
   push:
-    branches: [main, "release/**"]
+    branches: [main]
   workflow_dispatch:
 
 permissions:
