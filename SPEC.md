@@ -419,7 +419,6 @@ Rows marked † come from a code review and have not been confirmed by a test.
 | `ARCH-1` | `server.py` contains the schema discovery queries and logic. | |
 | `QA-3` | The read-only transaction is tested only against mocks. † | |
 | `DIST-4` | There has been no release since 0.3.0. | #162 |
-| `SAFE-12` | There is no private channel for reporting vulnerabilities. | #220, #242, #221 |
 | Tooling | Ruff targets Python 3.9 although 3.12 is required. | #129 |
 
 ## 12. Design trade-offs

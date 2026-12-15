@@ -255,6 +255,8 @@ For Streamable HTTP, point your client at `http://localhost:8000/mcp` instead; h
 
 ### Security
 
+See the [security policy](SECURITY.md) to report a suspected vulnerability privately.
+
 The SSE and Streamable HTTP transports do not authenticate clients.
 Any process that can open a TCP connection to the port can use the server with the database role from your connection URI: in unrestricted mode it can run arbitrary SQL, and in restricted mode it can still read any data that role can read.
 
