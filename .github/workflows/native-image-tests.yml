@@ -23,8 +23,8 @@ jobs:
     name: Docker / ${{ matrix.architecture }}
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
+      - uses: actions/checkout@v7.0.1
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           version: "0.13.15"
       - name: Build and test the native container
