@@ -18,6 +18,8 @@ An independent fork of [Crystal DBA’s Postgres MCP Pro](https://github.com/cry
 
 </div>
 
+[Release notes](CHANGELOG.md)
+
 ## Overview
 
 **Postgres Workbench MCP** is an open source Model Context Protocol (MCP) server built to support you and your AI agents throughout the **entire development process**—from initial coding, through testing and deployment, and to production tuning and maintenance.
@@ -93,13 +95,13 @@ docker build -t postgres-workbench-mcp:local .
 If you have `pipx` installed you can install Postgres Workbench MCP with:
 
 ```bash
-pipx install git+https://github.com/zoe-tek/postgres-mcp.git@release/mcp-2-security
+pipx install git+https://github.com/zoe-tek/postgres-workbench-mcp.git@release/mcp-2-security
 ```
 
 Otherwise, install Postgres Workbench MCP with `uv`:
 
 ```bash
-uv pip install git+https://github.com/zoe-tek/postgres-mcp.git@release/mcp-2-security
+uv pip install git+https://github.com/zoe-tek/postgres-workbench-mcp.git@release/mcp-2-security
 ```
 
 If you need to install `uv`, see the [uv installation instructions](https://docs.astral.sh/uv/getting-started/installation/).
@@ -159,7 +161,7 @@ The Postgres Workbench MCP Docker image will automatically remap the hostname `l
       "command": "uvx",
       "args": [
         "--from",
-        "git+https://github.com/zoe-tek/postgres-mcp.git@release/mcp-2-security",
+        "git+https://github.com/zoe-tek/postgres-workbench-mcp.git@release/mcp-2-security",
         "postgres-workbench-mcp",
         "--access-mode=unrestricted"
       ],
@@ -494,7 +496,7 @@ Crystal DBA created the upstream project. Postgres Workbench MCP is maintained i
 *TBD*
 
 You and your needs are a critical driver for what we build.
-Tell us what you want to see by opening an [issue](https://github.com/zoe-tek/postgres-mcp/issues) or a [pull request](https://github.com/zoe-tek/postgres-mcp/pulls).
+Tell us what you want to see by opening an [issue](https://github.com/zoe-tek/postgres-workbench-mcp/issues) or a [pull request](https://github.com/zoe-tek/postgres-workbench-mcp/pulls).
 
 ## Technical Notes
 
@@ -714,8 +716,8 @@ Contributors and AI agents should read the [product specification](SPEC.md) firs
 2. **Clone the repository**:
 
    ```bash
-   git clone --branch release/mcp-2-security https://github.com/zoe-tek/postgres-mcp.git
-   cd postgres-mcp
+   git clone --branch release/mcp-2-security https://github.com/zoe-tek/postgres-workbench-mcp.git
+   cd postgres-workbench-mcp
    ```
 
 3. **Install dependencies**:
