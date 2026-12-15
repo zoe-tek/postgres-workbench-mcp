@@ -8,7 +8,6 @@ from unittest.mock import AsyncMock
 from unittest.mock import patch
 
 import pytest
-from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecurityMiddleware
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.requests import Request
@@ -25,9 +24,9 @@ def restore_server_state():
     """main() mutates the module-level server; put it back after each test."""
     import postgres_mcp.server as server
 
-    saved = (server.mcp.settings.host, server.mcp.settings.port, server.mcp.settings.transport_security, server.current_access_mode)
+    saved = server.current_access_mode
     yield
-    server.mcp.settings.host, server.mcp.settings.port, server.mcp.settings.transport_security, server.current_access_mode = saved
+    server.current_access_mode = saved
 
 
 async def run_main(*args: str) -> dict[str, AsyncMock]:
@@ -52,12 +51,11 @@ async def run_main(*args: str) -> dict[str, AsyncMock]:
 
 async def installed_settings(transport: str, *args: str) -> TransportSecuritySettings:
     """Run main() for a network transport and return the settings it installed before starting it."""
-    from postgres_mcp.server import mcp
-
-    mcp.settings.transport_security = None
     mocks = await run_main(f"--transport={transport}", *args)
     mocks[transport].assert_called_once()
-    settings = mcp.settings.transport_security
+    call = mocks[transport].await_args
+    assert call is not None
+    settings = call.kwargs["transport_security"]
     assert settings is not None
     return settings
 
@@ -76,8 +74,9 @@ async def status(settings: TransportSecuritySettings, host: str | None, origin: 
     return 200 if response is None else response.status_code
 
 
-def test_defaults_match_what_the_sdk_installs_at_import():
-    settings = FastMCP("check").settings.transport_security
+@pytest.mark.asyncio
+async def test_default_transport_allowlist():
+    settings = await installed_settings("sse")
     assert settings is not None
     assert settings.allowed_hosts == list(DEFAULT_ALLOWED_HOSTS)
     assert settings.allowed_origins == list(DEFAULT_ALLOWED_ORIGINS)
@@ -176,16 +175,12 @@ async def test_origins_are_unchanged(transport):
     "value", ["", ",", "*", "*.example.com", "http://x", "x/path", "a b", "a,,b", "a,", "::1", "[::1", "[nope]", "x:0", "x:65536", "x:80a", "x:"]
 )
 async def test_invalid_values_exit_with_usage_error(capsys, value):
-    from postgres_mcp.server import mcp
-
-    before = mcp.settings.transport_security
     with pytest.raises(SystemExit) as exc:
         await run_main("--transport=sse", f"--allowed-hosts={value}")
     assert exc.value.code == 2
     err = capsys.readouterr().err
     assert "--allowed-hosts" in err
     assert "invalid entry" in err
-    assert mcp.settings.transport_security is before
 
 
 @pytest.mark.parametrize(
