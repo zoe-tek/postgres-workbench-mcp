@@ -7,6 +7,7 @@ Postgres Workbench MCP is an independently maintained fork of Crystal DBA’s Po
 ### Upgrading from Postgres MCP Pro
 
 - **SQL access defaults to read-only.** Existing configurations that need writes or schema changes must explicitly pass `--access-mode=unrestricted`.
+- The experimental LLM index advisor now requires the server flag `--enable-llm-advisor`, even when `OPENAI_API_KEY` is set. Both index tools continue to default to local DTA analysis.
 - Install the Python package `postgres-workbench-mcp==0.4.0` with Python 3.12 or later, or use `ghcr.io/zoe-tek/postgres-workbench-mcp:0.4.0` on Linux amd64 or arm64. The new `postgres-workbench-mcp` command and the existing `postgres-mcp` command start the same server. All nine MCP tool names are unchanged. When switching an existing client, update the package or image it launches. Installing the fork alongside the upstream package in one Python environment can conflict because both provide the same import and compatibility command.
 - Supported database versions are PostgreSQL 15–19. The server uses the MCP Python SDK `>=2.3.0,<3` and supports stdio, SSE, and streamable HTTP. See the [installation guide](README.md#installation) for Python, Docker, and Kubernetes examples.
 

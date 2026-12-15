@@ -534,7 +534,7 @@ We repeat this process until multiple rounds of iteration produce no further imp
 Index optimization by LLM is has advantages when the index search space is large, or when indexes with many columns need to be considered.
 Like traditional search-based approaches, it relies on the accuracy of the `hypopg` performance predictions.
 
-In order to perform index optimization by LLM, you must provide an OpenAI API key by setting the `OPENAI_API_KEY` environment variable.
+Both index tools default to `method="dta"`, which uses PostgreSQL and HypoPG locally. This works with a local model in Codex. To allow the experimental advisor, start the MCP server with `--enable-llm-advisor` and supply `OPENAI_API_KEY` to the server. Only calls that explicitly request `method="llm"` then send SQL text, query plans, index definitions and tuning history to the server’s configured OpenAI endpoint. SQL text and plans can contain sensitive values. The advisor uses its own connection independently of the model selected in Codex.
 
 
 ### Database Health
