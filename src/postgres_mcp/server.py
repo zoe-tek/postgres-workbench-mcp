@@ -39,7 +39,7 @@ from .sql import obfuscate_password
 from .top_queries import TopQueriesCalc
 
 # Initialize MCPServer with default settings
-mcp = MCPServer("postgres-mcp")
+mcp = MCPServer("Postgres Workbench MCP")
 
 # Constants
 PG_STAT_STATEMENTS = "pg_stat_statements"

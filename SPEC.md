@@ -1,8 +1,8 @@
-# Postgres MCP Pro — Product Specification
+# Postgres Workbench MCP — Product Specification
 
 **Revision:** 1 (see [Changelog](#14-changelog)).
 
-This document says what Postgres MCP Pro is for, what it promises, and how to decide whether a change belongs in it.
+This document says what Postgres Workbench MCP is for, what it promises, and how to decide whether a change belongs in it.
 It is written for contributors, and especially for AI agents working on the codebase.
 
 How to read it:
@@ -14,16 +14,13 @@ How to read it:
 
 ## 1. Stewardship
 
-Postgres MCP Pro was created by Crystal DBA.
-It is now maintained by Johann Schleier-Smith with the support of the community.
-It is open source under the MIT license.
-The name is Postgres MCP Pro; there is no plan to change it.
+Postgres Workbench MCP is an independently maintained fork of Crystal DBA’s Postgres MCP Pro, distributed under the MIT license.
 
 The maintainer decides scope, releases, and anything touching the safety contract in section 4.
 
 ## 2. Purpose
 
-Postgres MCP Pro is a Model Context Protocol (MCP) server that lets an AI agent work with a PostgreSQL database safely and tune it well.
+Postgres Workbench MCP is a Model Context Protocol (MCP) server that lets an AI agent work with a PostgreSQL database safely and tune it well.
 
 It has two pillars:
 
@@ -202,7 +199,7 @@ postgres-mcp [DATABASE_URL] [--access-mode MODE] [--transport TRANSPORT] [host/p
 
 ### Distribution
 
-- `DIST-1` Each release is published as a PyPI package (`postgres-mcp`) and a multi-architecture Docker image (`crystaldba/postgres-mcp`, `linux/amd64` and `linux/arm64`), both built from the same tagged commit.
+- `DIST-1` Each release is published as a PyPI package (`postgres-workbench-mcp`) and a multi-architecture Docker image (`ghcr.io/zoe-tek/postgres-mcp`, `linux/amd64` and `linux/arm64`), both built from the same tagged commit.
 - `DIST-2` The Docker image rewrites `localhost` in the connection URI to the Docker host address, so the same configuration works inside and outside a container.
 - `DIST-4` Releases are cut regularly, so that fixes merged to `main` reach users without a long wait.
 - `DIST-3` A released version installs and starts with the dependency versions that resolve on the day of release, on every supported Python version.
