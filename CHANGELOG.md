@@ -16,6 +16,6 @@ Postgres Workbench MCP is an independently maintained fork of Crystal DBA’s Po
 - The container now uses Alpine Linux. During candidate testing, Trivy reported zero findings in the amd64 image, and OSV reported zero known vulnerabilities in the refreshed dependency lock. The publication workflow requires native amd64 and arm64 image scans.
 - The strict suite ran on PostgreSQL 12 and 15–19: 551 tests passed, 20 were skipped, and one had an expected failure. An additional stdio client test passed on all six versions. Client checks on PostgreSQL 19 verified all three transports, including successful unrestricted writes and rejected restricted writes.
 
-### Known issue
+### HTTP shutdown
 
-On SIGTERM, the HTTP transports close the database pool and can log a shutdown traceback. This was observed after client requests had completed successfully.
+On SIGTERM or SIGINT, the server gives existing HTTP sessions up to five seconds to finish delivering results and rejects new sessions with HTTP 503. The database pool closes after the HTTP server stops. Calls that exceed the drain window can still be interrupted.

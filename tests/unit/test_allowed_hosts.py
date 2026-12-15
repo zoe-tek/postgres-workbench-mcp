@@ -40,8 +40,8 @@ async def run_main(*args: str) -> dict[str, AsyncMock]:
         with (
             patch("postgres_mcp.server.db_connection.pool_connect", AsyncMock()),
             patch("postgres_mcp.server.mcp.run_stdio_async", mocks["stdio"]),
-            patch("postgres_mcp.server.mcp.run_sse_async", mocks["sse"]),
-            patch("postgres_mcp.server.mcp.run_streamable_http_async", mocks["streamable-http"]),
+            patch("postgres_mcp.server.run_sse", mocks["sse"]),
+            patch("postgres_mcp.server.run_streamable_http", mocks["streamable-http"]),
         ):
             await main()
         return mocks
