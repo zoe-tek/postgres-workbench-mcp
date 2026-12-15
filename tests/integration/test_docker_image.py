@@ -39,6 +39,9 @@ from typing import Optional
 import docker
 import pytest
 from docker import errors as docker_errors
+from mcp import Client
+from mcp import StdioServerParameters
+from mcp.types import TextContent
 
 from postgres_mcp.network_exposure import exposure_warning
 
@@ -279,6 +282,23 @@ def postgres(docker_client: Any, network: str) -> Iterator[Any]:
         remove_container(container)
 
 
+@pytest.mark.asyncio
+async def test_default_readonly_query_in_native_image(docker_client, image, network, postgres):
+    expected_arch = os.getenv("EXPECTED_IMAGE_ARCH")
+    if expected_arch:
+        assert docker_client.images.get(image).attrs["Architecture"] == expected_arch
+    params = StdioServerParameters(command="docker", args=["run", "--rm", "-i", "--network", network, "-e", f"DATABASE_URI={DATABASE_URI}", image])
+    async with Client(params) as client:
+        tools = {tool.name: tool for tool in (await client.list_tools()).tools}
+        annotations = tools["execute_sql"].annotations
+        assert annotations is not None and annotations.read_only_hint
+        result = await client.call_tool("execute_sql", {"sql": "SELECT 317 AS probe"})
+        assert not result.is_error and isinstance(result.content[0], TextContent)
+        assert "317" in result.content[0].text
+        write = await client.call_tool("execute_sql", {"sql": "CREATE TABLE native_image_probe (n integer)"})
+        assert write.is_error
+
+
 @pytest.fixture(scope="module")
 def client_container(docker_client: Any, image: str, network: str) -> Iterator[Any]:
     """A container on the test network to make requests from, as another Compose service would."""
@@ -349,8 +369,8 @@ def start_server(docker_client: Any, image: str, network: str, postgres: Any) ->
 
 @pytest.fixture(scope="module")
 def sse_server(start_server: StartServer) -> Server:
-    """The README's `docker run -p 127.0.0.1:8000:8000 ... --access-mode=unrestricted --transport=sse`."""
-    return start_server("--access-mode=unrestricted", "--transport=sse")
+    """The README's `docker run -p 127.0.0.1:8000:8000 ... --transport=sse`."""
+    return start_server("--transport=sse")
 
 
 @pytest.fixture(scope="module")
@@ -369,7 +389,7 @@ def test_sse_entrypoint_binds_all_interfaces_and_warns(sse_server: Server) -> No
     assert "SSE transport detected, adding --sse-host=0.0.0.0" in logs
     assert "Uvicorn running on http://0.0.0.0:8000" in logs
     # The warning appears although the port is published on 127.0.0.1 only.
-    warning = expected_warning("sse", restricted=False)
+    warning = expected_warning("sse", restricted=True)
     assert warning in logs, logs
     assert "has no authentication" in warning
     assert "Inside a container this warning appears even when the port is published on loopback only" in warning
@@ -484,7 +504,7 @@ def test_streamable_http_reachable_with_host_option(start_server: StartServer) -
     assert port is not None
     logs = normalized_logs(server.container)
     assert "Uvicorn running on http://0.0.0.0:8000" in logs, logs
-    assert expected_warning("streamable-http", restricted=False) in logs, logs
+    assert expected_warning("streamable-http", restricted=True) in logs, logs
 
     resp = http_request(port, "/mcp", f"localhost:{port}", method="POST", body=INITIALIZE_REQUEST, headers=STREAMABLE_HTTP_HEADERS)
     assert resp.status == 200, resp

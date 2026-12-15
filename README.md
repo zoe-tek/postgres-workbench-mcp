@@ -118,7 +118,7 @@ You will now edit the `mcpServers` section of the configuration file.
         "-e",
         "DATABASE_URI",
         "postgres-workbench-mcp:local",
-        "--access-mode=unrestricted"
+        "--access-mode=restricted"
       ],
       "env": {
         "DATABASE_URI": "postgresql://username:password@localhost:5432/dbname"
@@ -144,7 +144,7 @@ The Postgres Workbench MCP Docker image will automatically remap the hostname `l
         "--from",
         "git+https://github.com/zoe-tek/postgres-workbench-mcp.git@release/mcp-2-security",
         "postgres-workbench-mcp",
-        "--access-mode=unrestricted"
+        "--access-mode=restricted"
       ],
       "env": {
         "DATABASE_URI": "postgresql://username:password@localhost:5432/dbname"
@@ -163,7 +163,7 @@ The Postgres Workbench MCP Docker image will automatically remap the hostname `l
     "postgres": {
       "command": "postgres-mcp",
       "args": [
-        "--access-mode=unrestricted"
+        "--access-mode=restricted"
       ],
       "env": {
         "DATABASE_URI": "postgresql://username:password@localhost:5432/dbname"
@@ -184,7 +184,7 @@ The Postgres Workbench MCP Docker image will automatically remap the hostname `l
       "args": [
         "run",
         "postgres-mcp",
-        "--access-mode=unrestricted"
+        "--access-mode=restricted"
       ],
       "env": {
         "DATABASE_URI": "postgresql://username:password@localhost:5432/dbname"
@@ -206,7 +206,7 @@ Postgres Workbench MCP supports multiple *access modes* to give you control over
 - **Unrestricted Mode**: Allows full read/write access to modify data and schema. It is suitable for development environments.
 - **Restricted Mode**: Limits operations to read-only transactions and imposes constraints on resource utilization (presently only execution time). It is suitable for production environments.
 
-To use restricted mode, replace `--access-mode=unrestricted` with `--access-mode=restricted` in the configuration examples above.
+Restricted mode is the default. Pass `--access-mode=unrestricted` explicitly when the server should be able to write data or change schemas.
 
 
 #### Other MCP Clients
@@ -231,7 +231,7 @@ This section covers both:
 Both listen on `localhost:8000` by default.
 
 **These transports have no authentication.** Anyone who can connect to the port can call every tool.
-In the default unrestricted access mode that includes running arbitrary SQL, including writes and DDL.
+With explicit unrestricted access that includes running arbitrary SQL, including writes and DDL.
 Read [Security](#security) before making the port reachable from other machines.
 
 For example, with Docker run:
@@ -239,7 +239,7 @@ For example, with Docker run:
 ```bash
 docker run -p 127.0.0.1:8000:8000 \
   -e DATABASE_URI=postgresql://username:password@localhost:5432/dbname \
-  postgres-workbench-mcp:local --access-mode=unrestricted --transport=sse
+  postgres-workbench-mcp:local --access-mode=restricted --transport=sse
 ```
 
 The image's entrypoint adds `--sse-host=0.0.0.0` for the SSE transport, so the server listens on all interfaces inside the container and can be reached through the published port.
@@ -650,7 +650,7 @@ One way to do this is by creating a database user with read-only access permissi
 While this is a good approach, many find this cumbersome in practice.
 Postgres does not provide a way to place a connection or session into read-only mode, so Postgres Workbench MCP uses a more complex approach to ensure read-only SQL execution on top of a read-write connection.
 
-Postgres Workbench MCPvides a read-only transaction mode that prevents data and schema modifications.
+Postgres provides a read-only transaction mode that prevents data and schema modifications.
 Like the [Reference PostgreSQL MCP Server](https://github.com/modelcontextprotocol/servers-archived/tree/main/src/postgres), we use read-only transactions to provide protected SQL execution.
 
 To make this mechanism robust, we need to ensure that the SQL does not somehow circumvent the read-only transaction mode, say by issuing a `COMMIT` or `ROLLBACK` statement and then beginning a new transaction.

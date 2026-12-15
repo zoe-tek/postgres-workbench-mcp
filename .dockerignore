@@ -1,5 +1,11 @@
-.git
-.venv
-.pytest_cache
-.ruff_cache
-__pycache__
+**
+!Dockerfile
+!docker-entrypoint.sh
+!pyproject.toml
+!uv.lock
+!LICENSE
+!README.md
+!src/
+!src/postgres_mcp/
+!src/postgres_mcp/**/
+!src/postgres_mcp/**/*.py

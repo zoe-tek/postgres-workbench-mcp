@@ -184,7 +184,7 @@ postgres-mcp [DATABASE_URL] [--access-mode MODE] [--transport TRANSPORT] [host/p
 |-------|--------|---------|-------|
 | `DATABASE_URL` argument | Postgres connection URI | — | |
 | `DATABASE_URI` environment variable | Postgres connection URI | — | Takes precedence over the argument. Preferred, because it keeps the password out of the process list. |
-| `--access-mode` | `unrestricted`, `restricted` | `unrestricted` | The default stays `unrestricted`: changing it would break existing installations. The documentation recommends `restricted` for any database that matters. |
+| `--access-mode` | `unrestricted`, `restricted` | `restricted` | Write access requires explicit opt-in. |
 | `--transport` | `stdio`, `sse`, `streamable-http` | `stdio` | |
 | `--sse-host`, `--sse-port` | | `localhost`, `8000` | |
 | `--streamable-http-host`, `--streamable-http-port` | | `localhost`, `8000` | |
@@ -431,8 +431,8 @@ Rows marked † come from a code review and have not been confirmed by a test.
 
 Choices this project has made where the other side had real merit. Each states what was chosen, what it costs, and what would reopen it. They are recorded so that contributors do not relitigate them by accident, and can relitigate them on purpose with new evidence.
 
-**The default access mode is unrestricted.**
-The safer default would be restricted. Changing it would silently break every existing installation that relies on writes, so the default stays and the documentation recommends restricted mode for any database that matters. Cost: a new user who reads nothing gets the less safe mode.
+**The default access mode is restricted.**
+Installations that rely on writes must pass `--access-mode=unrestricted` explicitly.
 
 **Restricted mode is an allowlist enforced in this server, on top of a read-only transaction.**
 The alternative is to tell operators to use a read-only database role and do nothing else. A role is the stronger control, and the documentation recommends it, but many operators will not set one up. Cost: the allowlist rejects some legitimate read-only SQL (`SQL-4`), needs upkeep as Postgres adds syntax and functions, and can only check what appears in the statement text.
