@@ -40,53 +40,53 @@ For additional background on the original project, see [Crystal DBA’s launch p
 
 ## Quick Start
 
-### Prerequisites
-
-Before getting started, ensure you have:
-1. Access credentials for your database.
-2. Docker *or* Python 3.12 or higher.
-
-#### Access Credentials
- You can confirm your access credentials are valid by using `psql` or a GUI tool such as [pgAdmin](https://www.pgadmin.org/).
-
-
-#### Docker or Python
-
-The choice to use Docker or Python is yours.
-We generally recommend Docker because Python users can encounter more environment-specific issues.
-However, it often makes sense to use whichever method you are most familiar with.
-
-
 ### Installation
 
-The candidate is available from the `release/mcp-2-security` branch. Its Python package is `postgres-workbench-mcp`. Both `postgres-workbench-mcp` and `postgres-mcp` start the server.
+Use a PostgreSQL 15–19 database and a dedicated role with read access to the schemas you intend to expose. The examples below target version 0.4.0. Docker images are available for Linux amd64 and arm64 after publication.
 
-#### Option 1: Using Docker
+#### Docker
 
-From a checkout of the candidate branch, build the Docker image.
-This image contains all necessary dependencies, providing a reliable way to run Postgres Workbench MCP in a variety of environments.
-
-```bash
-docker build -t postgres-workbench-mcp:local .
-```
-
-
-#### Option 2: Using Python
-
-If you have `pipx` installed you can install Postgres Workbench MCP with:
+Pull the versioned image. For an MCP client using stdio, pass `DATABASE_URI` from the environment and keep stdin open with `-i`.
 
 ```bash
-pipx install git+https://github.com/zoe-tek/postgres-workbench-mcp.git@release/mcp-2-security
+docker pull ghcr.io/zoe-tek/postgres-workbench-mcp:0.4.0
+docker run --rm -i -e DATABASE_URI ghcr.io/zoe-tek/postgres-workbench-mcp:0.4.0
 ```
 
-Otherwise, install Postgres Workbench MCP with `uv`:
+#### Python
+
+With Python 3.12 or later, install the package into an isolated tool environment using either command:
 
 ```bash
-uv pip install git+https://github.com/zoe-tek/postgres-workbench-mcp.git@release/mcp-2-security
+uv tool install 'postgres-workbench-mcp==0.4.0'
+# Or, with pipx:
+pipx install 'postgres-workbench-mcp==0.4.0'
 ```
 
-If you need to install `uv`, see the [uv installation instructions](https://docs.astral.sh/uv/getting-started/installation/).
+Both `postgres-workbench-mcp` and `postgres-mcp` start the server. Run `postgres-workbench-mcp --help` to verify the installation.
 
+#### Kubernetes
+
+The [Deployment manifest](examples/kubernetes/deployment.yaml) runs one server connected to an existing PostgreSQL database. It listens on pod loopback. Administrators connect through Kubernetes port forwarding, using their existing cluster credentials. It creates no public endpoint. Limit permission to port-forward into this namespace to the intended administrators.
+
+From the repository checkout, choose an existing namespace and supply a Secret named `postgres-workbench-mcp-db` with a `DATABASE_URI` key. If your secret manager already provisions it, skip the create command. Otherwise use a private file containing only the connection URI, without a trailing newline. Use a database hostname reachable from the pod.
+
+```bash
+NS=your-admin-namespace
+kubectl -n "$NS" create secret generic postgres-workbench-mcp-db \
+  --from-file=DATABASE_URI=/path/to/private/database-uri
+kubectl -n "$NS" apply -f examples/kubernetes/deployment.yaml
+kubectl -n "$NS" rollout status deployment/postgres-workbench-mcp
+kubectl -n "$NS" port-forward --address 127.0.0.1 deployment/postgres-workbench-mcp 8000:8000
+```
+
+Keep the port-forward running and configure your MCP client for `http://127.0.0.1:8000/mcp`. For Codex CLI, run this in another terminal:
+
+```bash
+codex mcp add postgres-workbench --url http://127.0.0.1:8000/mcp
+```
+
+The readiness probe checks the HTTP listener. To verify database access, ask your client to call `execute_sql` with `SELECT 1 AS connected`. Anyone who can reach the forwarded port can use the configured database role.
 
 ### Configure Your AI Assistant
 
@@ -117,7 +117,7 @@ You will now edit the `mcpServers` section of the configuration file.
         "--rm",
         "-e",
         "DATABASE_URI",
-        "postgres-workbench-mcp:local",
+        "ghcr.io/zoe-tek/postgres-workbench-mcp:0.4.0",
         "--access-mode=restricted"
       ],
       "env": {
@@ -142,7 +142,7 @@ The Postgres Workbench MCP Docker image will automatically remap the hostname `l
       "command": "uvx",
       "args": [
         "--from",
-        "git+https://github.com/zoe-tek/postgres-workbench-mcp.git@release/mcp-2-security",
+        "postgres-workbench-mcp==0.4.0",
         "postgres-workbench-mcp",
         "--access-mode=restricted"
       ],
@@ -155,35 +155,14 @@ The Postgres Workbench MCP Docker image will automatically remap the hostname `l
 ```
 
 
-##### If you are using `pipx`
+##### If you installed with pipx or uv tool install
 
 ```json
 {
   "mcpServers": {
     "postgres": {
-      "command": "postgres-mcp",
+      "command": "postgres-workbench-mcp",
       "args": [
-        "--access-mode=restricted"
-      ],
-      "env": {
-        "DATABASE_URI": "postgresql://username:password@localhost:5432/dbname"
-      }
-    }
-  }
-}
-```
-
-
-##### If you are using `uv`
-
-```json
-{
-  "mcpServers": {
-    "postgres": {
-      "command": "uv",
-      "args": [
-        "run",
-        "postgres-mcp",
         "--access-mode=restricted"
       ],
       "env": {
@@ -239,7 +218,7 @@ For example, with Docker run:
 ```bash
 docker run -p 127.0.0.1:8000:8000 \
   -e DATABASE_URI=postgresql://username:password@localhost:5432/dbname \
-  postgres-workbench-mcp:local --access-mode=restricted --transport=sse
+  ghcr.io/zoe-tek/postgres-workbench-mcp:0.4.0 --access-mode=restricted --transport=sse
 ```
 
 The image's entrypoint adds `--sse-host=0.0.0.0` for the SSE transport, so the server listens on all interfaces inside the container and can be reached through the published port.
@@ -322,7 +301,7 @@ For example, in Docker Compose, where another container connects to the server a
 ```yaml
 services:
   postgres-mcp-server:
-    image: postgres-workbench-mcp:local
+    image: ghcr.io/zoe-tek/postgres-workbench-mcp:0.4.0
     environment:
       DATABASE_URI: postgresql://username:password@db:5432/dbname
     command: ["--access-mode=restricted", "--transport=sse", "--allowed-hosts=postgres-mcp-server"]
@@ -696,15 +675,14 @@ Contributors and AI agents should read the [product specification](SPEC.md) firs
 2. **Clone the repository**:
 
    ```bash
-   git clone --branch release/mcp-2-security https://github.com/zoe-tek/postgres-workbench-mcp.git
+   git clone https://github.com/zoe-tek/postgres-workbench-mcp.git
    cd postgres-workbench-mcp
    ```
 
 3. **Install dependencies**:
 
    ```bash
-   uv pip install -e .
-   uv sync
+   uv sync --locked
    ```
 
 4. **Run the server**:
