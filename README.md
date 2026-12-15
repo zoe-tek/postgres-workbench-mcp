@@ -12,12 +12,11 @@ An independent fork of [Crystal DBA’s Postgres MCP Pro](https://github.com/cry
   <a href="#technical-notes">Technical Notes</a> •
   <a href="#mcp-server-api">MCP API</a> •
   <a href="#related-projects">Related Projects</a> •
-  <a href="#frequently-asked-questions">FAQ</a>
+  <a href="#frequently-asked-questions">FAQ</a> •
+  <a href="CHANGELOG.md">Release Notes</a>
 </div>
 
 </div>
-
-[Release notes](CHANGELOG.md)
 
 ## Overview
 
