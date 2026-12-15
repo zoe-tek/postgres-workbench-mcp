@@ -14,7 +14,7 @@ Postgres Workbench MCP is an independently maintained fork of Crystal DBA’s Po
 
 ### Database compatibility
 
-PostgreSQL 14 is included in the full release gate during migration. PostgreSQL 13 is unsupported.
+PostgreSQL 15–19 are supported and included in the full release gate. PostgreSQL 14 and earlier are outside the support policy.
 
 ### Security and verification
 

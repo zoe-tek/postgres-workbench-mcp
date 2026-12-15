@@ -294,7 +294,7 @@ Checks are adapted from PgHero.
 
 | Dependency | Supported | Notes |
 |------------|-----------|-------|
-| PostgreSQL | 15 and later, up to the newest released major version | Version 12 is also kept in the tests as a representative older version, on a best-effort basis: it predates several catalog and `pg_stat_statements` changes and is still widely deployed. Version 14 receives transitional release testing during migration. Version 13 is unsupported. |
+| PostgreSQL | 15–19 | All five supported major versions run in the full release gate. |
 | Python | 3.12 and later | CI tests 3.12 only today. |
 | MCP Python SDK | 1.x (`>=1.25,<2.0`) | Migration to 2.x is tracked in #208. |
 | `pg_stat_statements` | Optional | Needed for workload tools. |
