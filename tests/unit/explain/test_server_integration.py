@@ -45,7 +45,7 @@ async def test_explain_query_integration():
         with patch("postgres_mcp.server.get_sql_driver"):
             # Patch the ExplainPlanTool
             with patch("postgres_mcp.server.ExplainPlanTool"):
-                result = await explain_query("SELECT * FROM users", hypothetical_indexes=None)
+                result = await explain_query("SELECT * FROM users", hypothetical_indexes=[])
 
                 # Verify result matches our expected plan data
                 assert isinstance(result, list)
@@ -67,7 +67,7 @@ async def test_explain_query_with_analyze_integration():
         with patch("postgres_mcp.server.get_sql_driver"):
             # Patch the ExplainPlanTool
             with patch("postgres_mcp.server.ExplainPlanTool"):
-                result = await explain_query("SELECT * FROM users", analyze=True, hypothetical_indexes=None)
+                result = await explain_query("SELECT * FROM users", analyze=True, hypothetical_indexes=[])
 
                 # Verify result matches our expected plan data
                 assert isinstance(result, list)

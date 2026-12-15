@@ -182,7 +182,7 @@ def copy_build_context(target: Path) -> None:
     """Copy the repository's tracked and untracked, non-ignored files to target, like a clean checkout.
 
     This keeps a local .venv (which CI creates in the checkout) and caches out of
-    the build context; the repository has no .dockerignore.
+    the temporary build context.
     """
     files = subprocess.run(
         ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],

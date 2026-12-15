@@ -12,8 +12,8 @@ from typing import Literal
 from typing import Union
 
 import mcp.types as types
-from mcp.server.fastmcp import FastMCP
-from mcp.server.fastmcp.exceptions import ToolError
+from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import Field
 from pydantic import validate_call
@@ -38,14 +38,14 @@ from .sql import check_hypopg_installation_status
 from .sql import obfuscate_password
 from .top_queries import TopQueriesCalc
 
-# Initialize FastMCP with default settings
-mcp = FastMCP("postgres-mcp")
+# Initialize MCPServer with default settings
+mcp = MCPServer("postgres-mcp")
 
 # Constants
 PG_STAT_STATEMENTS = "pg_stat_statements"
 HYPOPG_EXTENSION = "hypopg"
 
-ResponseType = List[types.TextContent | types.ImageContent | types.EmbeddedResource]
+ResponseType = List[types.TextContent]
 
 logger = logging.getLogger(__name__)
 
@@ -89,7 +89,7 @@ def format_error_response(error: str) -> ResponseType:
     description="List all schemas in the database",
     annotations=ToolAnnotations(
         title="List Schemas",
-        readOnlyHint=True,
+        read_only_hint=True,
     ),
 )
 async def list_schemas() -> ResponseType:
@@ -121,7 +121,7 @@ async def list_schemas() -> ResponseType:
     description="List objects in a schema",
     annotations=ToolAnnotations(
         title="List Objects",
-        readOnlyHint=True,
+        read_only_hint=True,
     ),
 )
 async def list_objects(
@@ -195,7 +195,7 @@ async def list_objects(
     description="Show detailed information about a database object",
     annotations=ToolAnnotations(
         title="Get Object Details",
-        readOnlyHint=True,
+        read_only_hint=True,
     ),
 )
 async def get_object_details(
@@ -334,7 +334,7 @@ async def get_object_details(
     description="Explains the execution plan for a SQL query, showing how the database will execute it and provides detailed cost estimates.",
     annotations=ToolAnnotations(
         title="Explain Query",
-        readOnlyHint=True,
+        read_only_hint=True,
     ),
 )
 async def explain_query(
@@ -437,7 +437,7 @@ async def execute_sql(
     description="Analyze frequently executed queries in the database and recommend optimal indexes",
     annotations=ToolAnnotations(
         title="Analyze Workload Indexes",
-        readOnlyHint=True,
+        read_only_hint=True,
     ),
 )
 @validate_call
@@ -464,7 +464,7 @@ async def analyze_workload_indexes(
     description="Analyze a list of (up to 10) SQL queries and recommend optimal indexes",
     annotations=ToolAnnotations(
         title="Analyze Query Indexes",
-        readOnlyHint=True,
+        read_only_hint=True,
     ),
 )
 @validate_call
@@ -506,7 +506,7 @@ async def analyze_query_indexes(
     "You can optionally specify a single health check or a comma-separated list of health checks. The default is 'all' checks.",
     annotations=ToolAnnotations(
         title="Analyze Database Health",
-        readOnlyHint=True,
+        read_only_hint=True,
     ),
 )
 async def analyze_db_health(
@@ -531,7 +531,7 @@ async def analyze_db_health(
     description=f"Reports the slowest or most resource-intensive queries using data from the '{PG_STAT_STATEMENTS}' extension.",
     annotations=ToolAnnotations(
         title="Get Top Queries",
-        readOnlyHint=True,
+        read_only_hint=True,
     ),
 )
 async def get_top_queries(
@@ -626,7 +626,7 @@ async def main():
             description="Execute any SQL query",
             annotations=ToolAnnotations(
                 title="Execute SQL",
-                destructiveHint=True,
+                destructive_hint=True,
             ),
         )
     else:
@@ -635,7 +635,7 @@ async def main():
             description="Execute a read-only SQL query",
             annotations=ToolAnnotations(
                 title="Execute SQL (Read-Only)",
-                readOnlyHint=True,
+                read_only_hint=True,
             ),
         )
 
@@ -677,35 +677,22 @@ async def main():
         if args.allowed_hosts is not None:
             logger.warning("--allowed-hosts only applies to the sse and streamable-http transports; ignoring it")
         await mcp.run_stdio_async()
-    elif args.transport == "sse":
-        mcp.settings.host = args.sse_host
-        mcp.settings.port = args.sse_port
-        configure_host_check(args.allowed_hosts or [])
-        warn_if_exposed(args.transport)
-        await mcp.run_sse_async()
-    elif args.transport == "streamable-http":
-        mcp.settings.host = args.streamable_http_host
-        mcp.settings.port = args.streamable_http_port
-        configure_host_check(args.allowed_hosts or [])
-        warn_if_exposed(args.transport)
-        await mcp.run_streamable_http_async()
+    else:
+        if args.transport == "sse":
+            host, port = args.sse_host, args.sse_port
+            run_transport = mcp.run_sse_async
+        else:
+            host, port = args.streamable_http_host, args.streamable_http_port
+            run_transport = mcp.run_streamable_http_async
+        settings = host_check_settings(args.allowed_hosts or [])
+        logger.info(f"Accepting Host headers: {', '.join(settings.allowed_hosts)}")
+        warn_if_exposed(args.transport, host, port)
+        await run_transport(host=host, port=port, transport_security=settings)
 
 
-def configure_host_check(extra_hosts: list[str]) -> None:
-    """Install the Host header allowlist that the network transports read when they build their app."""
-    settings = host_check_settings(extra_hosts)
-    mcp.settings.transport_security = settings
-    logger.info(f"Accepting Host headers: {', '.join(settings.allowed_hosts)}")
-
-
-def warn_if_exposed(transport: str) -> None:
+def warn_if_exposed(transport: str, host: str, port: int) -> None:
     """Log a warning if the network transport is about to listen on a non-loopback address."""
-    warning = exposure_warning(
-        transport,
-        mcp.settings.host,
-        mcp.settings.port,
-        restricted=current_access_mode == AccessMode.RESTRICTED,
-    )
+    warning = exposure_warning(transport, host, port, restricted=current_access_mode == AccessMode.RESTRICTED)
     if warning:
         logger.warning(warning)
 

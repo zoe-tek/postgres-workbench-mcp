@@ -1,11 +1,11 @@
 [project]
 name = "postgres-mcp"
-version = "0.3.0"
+version = "0.4.0rc1"
 description = "PostgreSQL Tuning and Analysis Tool"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
-    "mcp[cli]>=1.25.0,<2.0",
+    "mcp>=2.3.0,<3",
     "psycopg[binary]>=3.3.2",
     "humanize>=4.15.0",
     "pglast>=7.20,<8",

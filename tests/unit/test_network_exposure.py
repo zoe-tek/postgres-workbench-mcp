@@ -13,9 +13,9 @@ def restore_server_state():
     """main() mutates the module-level server; put it back after each test."""
     import postgres_mcp.server as server
 
-    saved = (server.mcp.settings.host, server.mcp.settings.port, server.mcp.settings.transport_security, server.current_access_mode)
+    saved = server.current_access_mode
     yield
-    server.mcp.settings.host, server.mcp.settings.port, server.mcp.settings.transport_security, server.current_access_mode = saved
+    server.current_access_mode = saved
 
 
 async def run_main(*args: str) -> None:
