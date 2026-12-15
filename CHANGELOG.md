@@ -6,6 +6,8 @@ Postgres Workbench MCP is an independently maintained fork of Crystal DBA’s Po
 
 ### Installation and compatibility
 
+- **Changed default:** SQL access is read-only unless started with `--access-mode=unrestricted`. Set this flag when migrating a configuration that depends on writes.
+
 - The Python distribution is now `postgres-workbench-mcp`. The new `postgres-workbench-mcp` command and the existing `postgres-mcp` command start the same server. The nine MCP tool names are unchanged.
 - The server requires Python 3.12 or later and the MCP Python SDK `>=2.3.0,<3`. It supports stdio, SSE, and streamable HTTP, including Host-header validation for both HTTP transports.
 - To try the candidate before publication, use the [source installation instructions](README.md#quick-start). The container publication workflow targets `ghcr.io/zoe-tek/postgres-workbench-mcp`.

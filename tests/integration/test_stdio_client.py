@@ -12,7 +12,9 @@ async def test_stdio_access_modes(test_postgres_connection_string):
     executable = shutil.which("postgres-mcp")
     assert executable is not None
     for mode in ("unrestricted", "restricted"):
-        params = StdioServerParameters(command=executable, args=[f"--access-mode={mode}"], env={"DATABASE_URI": uri})
+        params = StdioServerParameters(
+            command=executable, args=["--access-mode=unrestricted"] if mode == "unrestricted" else [], env={"DATABASE_URI": uri}
+        )
         async with Client(params) as client:
             tools = {tool.name: tool for tool in (await client.list_tools()).tools}
             annotations = tools["execute_sql"].annotations
