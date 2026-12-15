@@ -12,6 +12,10 @@ Postgres Workbench MCP is an independently maintained fork of Crystal DBA’s Po
 - The server requires Python 3.12 or later and the MCP Python SDK `>=2.3.0,<3`. It supports stdio, SSE, and streamable HTTP, including Host-header validation for both HTTP transports.
 - To try the candidate before publication, use the [source installation instructions](README.md#quick-start). The container publication workflow targets `ghcr.io/zoe-tek/postgres-workbench-mcp`.
 
+### Database compatibility
+
+PostgreSQL 14 is included in the full release gate during migration. PostgreSQL 13 is unsupported.
+
 ### Security and verification
 
 - The fork includes the upstream fix for [CVE-2026-85620](https://github.com/advisories/GHSA-cm87-gp55-7cgj), which applies restricted-mode function checks to functions in SQL FROM clauses.

@@ -2,7 +2,7 @@ name: Postgres MCP CI
 
 # Fast tier (PRs and pushes to main): Postgres 15 and 19, without the slow DTA
 # (index advisor) integration tests.
-# Full tier (all six versions, including DTA): version tags, manual run, and a
+# Full tier (all seven versions, including DTA): version tags, manual run, and a
 # daily schedule that skips itself when this exact commit already passed a full
 # run (scheduled, manual, or tag). A failed full run is retried the next day,
 # and opens (or comments on) a GitHub issue.
@@ -51,7 +51,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           SHA: ${{ github.sha }}
         run: |
-          full='["12","15","16","17","18","19"]'
+          full='["12","14","15","16","17","18","19"]'
           fast='["15","19"]'
           # Fast tier skips the slow DTA tests; the full tier runs everything.
           mark_expr="not dta"

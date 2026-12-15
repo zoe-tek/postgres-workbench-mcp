@@ -294,7 +294,7 @@ Checks are adapted from PgHero.
 
 | Dependency | Supported | Notes |
 |------------|-----------|-------|
-| PostgreSQL | 15 and later, up to the newest released major version | Version 12 is also kept in the tests as a representative older version, on a best-effort basis: it predates several catalog and `pg_stat_statements` changes and is still widely deployed. Versions 13 and 14 are expected to work but are not tested. |
+| PostgreSQL | 15 and later, up to the newest released major version | Version 12 is also kept in the tests as a representative older version, on a best-effort basis: it predates several catalog and `pg_stat_statements` changes and is still widely deployed. Version 14 receives transitional release testing during migration. Version 13 is unsupported. |
 | Python | 3.12 and later | CI tests 3.12 only today. |
 | MCP Python SDK | 1.x (`>=1.25,<2.0`) | Migration to 2.x is tracked in #208. |
 | `pg_stat_statements` | Optional | Needed for workload tools. |
@@ -413,7 +413,7 @@ Rows marked † come from a code review and have not been confirmed by a test.
 | `IDX-6` | The `llm` method raises with more than one query. It uses the OpenAI client with the model fixed to `gpt-4o`, with no setting for model or endpoint. The tool description does not mark it experimental. | #212 |
 | `HLTH-2` | The bloat check reports no bloated indexes when none met the 100 MB minimum size. | #211 |
 | `HLTH-4` | Quoted object names are mishandled in health checks. | #109 |
-| `COMPAT-1` | The tests run Postgres 12, 15 and 16. Versions 17, 18 and 19 are not tested. CI runs one Python version. | #204, #205 |
+| `COMPAT-1` | CI runs one Python version. | #204, #205 |
 | `SUP-1` | GitHub reports a large backlog of dependency alerts on the default branch, some critical. None has been triaged. | |
 | `SUP-2` | CI installs without requiring the lock file to be current. † | |
 | `SUP-3` | The release recipe in the `justfile` builds the Python package locally. The Docker workflow can be started by hand from any branch with any version string, and always moves the `latest` tag. | |

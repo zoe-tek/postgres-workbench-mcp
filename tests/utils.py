@@ -16,7 +16,7 @@ logger = logging.getLogger(__name__)
 # .github/workflows/hypopg-update-check.yml opens an issue when a newer release exists.
 HYPOPG_VERSION = "1.4.5"
 
-ALL_POSTGRES_VERSIONS = ["postgres:12", "postgres:15", "postgres:16", "postgres:17", "postgres:18", "postgres:19"]
+ALL_POSTGRES_VERSIONS = ["postgres:12", "postgres:14", "postgres:15", "postgres:16", "postgres:17", "postgres:18", "postgres:19"]
 
 
 def selected_postgres_versions() -> list[str]:

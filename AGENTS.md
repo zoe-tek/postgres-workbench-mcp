@@ -76,7 +76,7 @@ tests/
 
 ## Testing
 
-- `uv run pytest` runs unit and integration tests against Postgres 12, 15, 16, 17, 18 and 19. It needs
+- `uv run pytest` runs unit and integration tests against Postgres 12, 14, 15, 16, 17, 18 and 19. It needs
   Docker, and the first run builds one `postgres-hypopg:<N>-hypopg<version>` image per version
   (`tests/Dockerfile.postgres-hypopg`, with `pg_stat_statements` and HypoPG).
 - Choose versions with `PG_TEST_VERSIONS`, for example `PG_TEST_VERSIONS=15,19 uv run pytest`.
@@ -85,7 +85,7 @@ tests/
   trust a green result. If you add a deliberate skip, add it to that list and say why.
 - Async tests use `pytest-asyncio`.
 - Supported versions: Postgres 15 through the newest release are supported and tested. 12 is a
-  best-effort older representative. 13 and 14 are deliberately not tested.
+  best-effort older representative. 14 receives transitional coverage during migration. 13 is unsupported.
 
 ### Index advisor (DTA)
 
@@ -111,7 +111,7 @@ workflow, or `uv run pytest` locally), and fix whatever the new HypoPG changed.
 ## CI
 
 `.github/workflows/build.yml`: PRs and pushes to `main` run Postgres 15 and 19 without DTA. Tags,
-the manual "Run workflow" button and a daily schedule run all six versions with DTA. The daily run
+the manual "Run workflow" button and a daily schedule run all seven versions with DTA. The daily run
 skips if that exact commit already passed a full run. Branch protection should require the single
 `postgres-mcp-ci` check.
 
