@@ -218,6 +218,10 @@ def docker_client() -> Iterator[Any]:
 @pytest.fixture(scope="module")
 def image(docker_client: Any, tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
     """Build the image from the repository's Dockerfile once for this module."""
+    if candidate := os.getenv("POSTGRES_MCP_TEST_IMAGE"):
+        docker_client.images.get(candidate)
+        yield candidate
+        return
     tag = f"postgres-mcp-docker-test:{SUFFIX}"
     context = tmp_path_factory.mktemp("docker-context")
     copy_build_context(context)
