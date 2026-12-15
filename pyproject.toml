@@ -28,7 +28,7 @@ build-backend = "hatchling.build"
 packages = ["src/postgres_mcp"]
 
 [project.urls]
-Repository = "https://github.com/zoe-tek/postgres-mcp"
+Repository = "https://github.com/zoe-tek/postgres-workbench-mcp"
 
 [project.scripts]
 postgres-workbench-mcp = "postgres_mcp:main"

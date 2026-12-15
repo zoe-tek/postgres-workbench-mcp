@@ -199,7 +199,7 @@ postgres-mcp [DATABASE_URL] [--access-mode MODE] [--transport TRANSPORT] [host/p
 
 ### Distribution
 
-- `DIST-1` Each release is published as a PyPI package (`postgres-workbench-mcp`) and a multi-architecture Docker image (`ghcr.io/zoe-tek/postgres-mcp`, `linux/amd64` and `linux/arm64`), both built from the same tagged commit.
+- `DIST-1` Each release is published as a PyPI package (`postgres-workbench-mcp`) and a multi-architecture Docker image (`ghcr.io/zoe-tek/postgres-workbench-mcp`, `linux/amd64` and `linux/arm64`), both built from the same tagged commit.
 - `DIST-2` The Docker image rewrites `localhost` in the connection URI to the Docker host address, so the same configuration works inside and outside a container.
 - `DIST-4` Releases are cut regularly, so that fixes merged to `main` reach users without a long wait.
 - `DIST-3` A released version installs and starts with the dependency versions that resolve on the day of release, on every supported Python version.

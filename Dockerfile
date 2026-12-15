@@ -36,10 +36,10 @@ ENV PATH="/app/.venv/bin:$PATH"
 ARG TARGETPLATFORM
 ARG BUILDPLATFORM
 LABEL org.opencontainers.image.description="Postgres MCP Agent - Multi-architecture container (${TARGETPLATFORM})"
-LABEL org.opencontainers.image.source="https://github.com/zoe-tek/postgres-mcp"
+LABEL org.opencontainers.image.source="https://github.com/zoe-tek/postgres-workbench-mcp"
 LABEL org.opencontainers.image.licenses="MIT"
 LABEL org.opencontainers.image.vendor="zoe-tek"
-LABEL org.opencontainers.image.url="https://github.com/zoe-tek/postgres-mcp"
+LABEL org.opencontainers.image.url="https://github.com/zoe-tek/postgres-workbench-mcp"
 
 COPY docker-entrypoint.sh /app/
 RUN chmod +x /app/docker-entrypoint.sh
