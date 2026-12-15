@@ -6,6 +6,7 @@ import os
 import signal
 import sys
 from enum import Enum
+from functools import partial
 from typing import Any
 from typing import List
 from typing import Literal
@@ -27,6 +28,7 @@ from .artifacts import ExplainPlanArtifact
 from .database_health import DatabaseHealthTool
 from .database_health import HealthType
 from .explain import ExplainPlanTool
+from .http_server import DrainingServer
 from .index.index_opt_base import MAX_NUM_INDEX_TUNING_QUERIES
 from .index.llm_opt import LLMOptimizerTool
 from .index.presentation import TextPresentation
@@ -661,7 +663,38 @@ async def main():
             "The MCP server will start but database operations will fail until a valid connection is established.",
         )
 
-    # Set up proper shutdown handling
+    if args.transport == "stdio":
+        install_stdio_signal_handlers()
+        if args.allowed_hosts is not None:
+            logger.warning("--allowed-hosts only applies to the sse and streamable-http transports; ignoring it")
+        await mcp.run_stdio_async()
+    else:
+        if args.transport == "sse":
+            host, port = args.sse_host, args.sse_port
+            run_transport = run_sse
+        else:
+            host, port = args.streamable_http_host, args.streamable_http_port
+            run_transport = run_streamable_http
+        settings = host_check_settings(args.allowed_hosts or [])
+        logger.info(f"Accepting Host headers: {', '.join(settings.allowed_hosts)}")
+        warn_if_exposed(args.transport, host, port)
+        try:
+            await run_transport(host=host, port=port, transport_security=settings)
+        finally:
+            await db_connection.close()
+            logger.info("Closed database connections")
+
+
+async def serve_http(build_app, *, host, port, transport_security):
+    app = build_app(host=host, transport_security=transport_security)
+    await DrainingServer(app, host, port, mcp.settings.log_level.lower()).serve()
+
+
+run_sse = partial(serve_http, mcp.sse_app)
+run_streamable_http = partial(serve_http, mcp.streamable_http_app)
+
+
+def install_stdio_signal_handlers() -> None:
     try:
         loop = asyncio.get_running_loop()
         signals = (signal.SIGTERM, signal.SIGINT)
@@ -671,23 +704,6 @@ async def main():
         # Windows doesn't support signals properly
         logger.warning("Signal handling not supported on Windows")
         pass
-
-    # Run the server with the selected transport (always async)
-    if args.transport == "stdio":
-        if args.allowed_hosts is not None:
-            logger.warning("--allowed-hosts only applies to the sse and streamable-http transports; ignoring it")
-        await mcp.run_stdio_async()
-    else:
-        if args.transport == "sse":
-            host, port = args.sse_host, args.sse_port
-            run_transport = mcp.run_sse_async
-        else:
-            host, port = args.streamable_http_host, args.streamable_http_port
-            run_transport = mcp.run_streamable_http_async
-        settings = host_check_settings(args.allowed_hosts or [])
-        logger.info(f"Accepting Host headers: {', '.join(settings.allowed_hosts)}")
-        warn_if_exposed(args.transport, host, port)
-        await run_transport(host=host, port=port, transport_security=settings)
 
 
 def warn_if_exposed(transport: str, host: str, port: int) -> None:

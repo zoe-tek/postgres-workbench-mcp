@@ -28,8 +28,8 @@ async def run_main(*args: str) -> None:
         with (
             patch("postgres_mcp.server.db_connection.pool_connect", AsyncMock()),
             patch("postgres_mcp.server.mcp.run_stdio_async", AsyncMock()),
-            patch("postgres_mcp.server.mcp.run_sse_async", AsyncMock()),
-            patch("postgres_mcp.server.mcp.run_streamable_http_async", AsyncMock()),
+            patch("postgres_mcp.server.run_sse", AsyncMock()),
+            patch("postgres_mcp.server.run_streamable_http", AsyncMock()),
         ):
             await main()
     finally:
