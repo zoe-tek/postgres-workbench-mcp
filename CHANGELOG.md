@@ -1,5 +1,14 @@
 # Release notes
 
+## 0.4.1
+
+- Backport [upstream #267](https://github.com/crystaldba/postgres-mcp/pull/267) to keep pooled connections and the restricted SQL validator in agreement about client encoding. Includes SQL_ASCII compatibility and regression tests.
+- Allow WAL archive backlog checks using `pg_ls_archive_statusdir()` in restricted mode. PostgreSQL continues to enforce function permissions. [Issue #1](https://github.com/zoe-tek/postgres-workbench-mcp/issues/1)
+- Update the PostgreSQL 15–19 test images to HypoPG 1.4.6. Existing databases are unaffected. [Issue #2](https://github.com/zoe-tek/postgres-workbench-mcp/issues/2)
+- Refresh locked versions of psycopg, Starlette and Uvicorn.
+
+Restricted mode remains the default. Use a least-privilege role. The upstream limitation on implicit function calls through table aliases remains under review in [#270](https://github.com/crystaldba/postgres-mcp/pull/270).
+
 ## 0.4.0
 
 Postgres Workbench MCP is an independently maintained fork of Crystal DBA’s Postgres MCP Pro. This first release includes upstream fixes merged after [v0.3.0](https://github.com/crystaldba/postgres-mcp/releases/tag/v0.3.0) as well as changes developed in this fork.

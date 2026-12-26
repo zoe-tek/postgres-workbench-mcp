@@ -41,15 +41,15 @@ For additional background on the original project, see [Crystal DBA’s launch p
 
 ### Installation
 
-Use a PostgreSQL 15–19 database and a dedicated role with read access to the schemas you intend to expose. The examples below target version 0.4.0. Docker images are available for Linux amd64 and arm64 after publication.
+Use a PostgreSQL 15–19 database and a dedicated role with read access to the schemas you intend to expose. The examples below target version 0.4.1. Docker images are available for Linux amd64 and arm64 after publication.
 
 #### Docker
 
 Pull the versioned image. For an MCP client using stdio, pass `DATABASE_URI` from the environment and keep stdin open with `-i`.
 
 ```bash
-docker pull ghcr.io/zoe-tek/postgres-workbench-mcp:0.4.0
-docker run --rm -i -e DATABASE_URI ghcr.io/zoe-tek/postgres-workbench-mcp:0.4.0
+docker pull ghcr.io/zoe-tek/postgres-workbench-mcp:0.4.1
+docker run --rm -i -e DATABASE_URI ghcr.io/zoe-tek/postgres-workbench-mcp:0.4.1
 ```
 
 #### Python
@@ -57,9 +57,9 @@ docker run --rm -i -e DATABASE_URI ghcr.io/zoe-tek/postgres-workbench-mcp:0.4.0
 With Python 3.12 or later, install the package into an isolated tool environment using either command:
 
 ```bash
-uv tool install 'postgres-workbench-mcp==0.4.0'
+uv tool install 'postgres-workbench-mcp==0.4.1'
 # Or, with pipx:
-pipx install 'postgres-workbench-mcp==0.4.0'
+pipx install 'postgres-workbench-mcp==0.4.1'
 ```
 
 Both `postgres-workbench-mcp` and `postgres-mcp` start the server. Run `postgres-workbench-mcp --help` to verify the installation.
@@ -116,7 +116,7 @@ You will now edit the `mcpServers` section of the configuration file.
         "--rm",
         "-e",
         "DATABASE_URI",
-        "ghcr.io/zoe-tek/postgres-workbench-mcp:0.4.0",
+        "ghcr.io/zoe-tek/postgres-workbench-mcp:0.4.1",
         "--access-mode=restricted"
       ],
       "env": {
@@ -141,7 +141,7 @@ The Postgres Workbench MCP Docker image will automatically remap the hostname `l
       "command": "uvx",
       "args": [
         "--from",
-        "postgres-workbench-mcp==0.4.0",
+        "postgres-workbench-mcp==0.4.1",
         "postgres-workbench-mcp",
         "--access-mode=restricted"
       ],
@@ -187,6 +187,10 @@ Postgres Workbench MCP supports multiple *access modes* to give you control over
 Restricted mode is the default. Pass `--access-mode=unrestricted` explicitly when the server should be able to write data or change schemas.
 
 
+Restricted mode accepts `pg_catalog.pg_ls_archive_statusdir()` for WAL backlog checks. The database role needs permission to execute the function. Prefer the qualified spelling and keep untrusted schemas out of the role’s search path.
+
+The pool sets the client encoding to UTF-8 on connection and after each reset. For SQL_ASCII databases, it sends UTF-8 bytes without conversion. Invalid UTF-8 bytes in results appear as `\xNN` in text or a replacement character in JSON.
+
 #### Other MCP Clients
 
 Many MCP clients have similar configuration files to Claude Desktop, and you can adapt the examples above to work with the client of your choice.
@@ -217,7 +221,7 @@ For example, with Docker run:
 ```bash
 docker run -p 127.0.0.1:8000:8000 \
   -e DATABASE_URI=postgresql://username:password@localhost:5432/dbname \
-  ghcr.io/zoe-tek/postgres-workbench-mcp:0.4.0 --access-mode=restricted --transport=sse
+  ghcr.io/zoe-tek/postgres-workbench-mcp:0.4.1 --access-mode=restricted --transport=sse
 ```
 
 The image's entrypoint adds `--sse-host=0.0.0.0` for the SSE transport, so the server listens on all interfaces inside the container and can be reached through the published port.
@@ -302,7 +306,7 @@ For example, in Docker Compose, where another container connects to the server a
 ```yaml
 services:
   postgres-mcp-server:
-    image: ghcr.io/zoe-tek/postgres-workbench-mcp:0.4.0
+    image: ghcr.io/zoe-tek/postgres-workbench-mcp:0.4.1
     environment:
       DATABASE_URI: postgresql://username:password@db:5432/dbname
     command: ["--access-mode=restricted", "--transport=sse", "--allowed-hosts=postgres-mcp-server"]
@@ -681,4 +685,4 @@ Contributors and AI agents should read the [product specification](SPEC.md) firs
 
 A push to a `release/**` branch rehearses the release using PostgreSQL 15, 16, 17, 18, and 19, including the index advisor tests. A manual CI run also performs this rehearsal. After lint, the dependency audit, and the full matrix succeed, CI builds a wheel and source distribution and tests the wheel in a fresh environment. Native amd64 and arm64 jobs each build one image, run the Docker integration tests against its digest, scan it, and retain a CycloneDX SBOM and vulnerability report. The rehearsal assembles the multi-platform index in a temporary registry. The resulting OCI archive, index, checksums, and Python distributions are available as workflow artifacts.
 
-Only a pushed version tag matching `pyproject.toml` (for example, `v0.4.0` for package version `0.4.0`) enables public promotion. The same run copies the verified index to GHCR, checks its digest, then uploads the checksummed distributions to PyPI. Before the first public tag, configure the PyPI trusted publisher for repository `zoe-tek/postgres-workbench-mcp`, workflow `build.yml`, and GitHub environment `pypi`. GHCR and PyPI publish separately. If PyPI fails after the image is published, rerun the failed job on that workflow run to use the retained distributions.
+Only a pushed version tag matching `pyproject.toml` (for example, `v0.4.1` for package version `0.4.1`) enables public promotion. The same run copies the verified index to GHCR, checks its digest, then uploads the checksummed distributions to PyPI. Before the first public tag, configure the PyPI trusted publisher for repository `zoe-tek/postgres-workbench-mcp`, workflow `build.yml`, and GitHub environment `pypi`. GHCR and PyPI publish separately. If PyPI fails after the image is published, rerun the failed job on that workflow run to use the retained distributions.
