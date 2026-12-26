@@ -1,6 +1,6 @@
 # Postgres Workbench MCP — Product Specification
 
-**Revision:** 1 (see [Changelog](#14-changelog)).
+**Revision:** 2 (see [Changelog](#14-changelog)).
 
 This document says what Postgres Workbench MCP is for, what it promises, and how to decide whether a change belongs in it.
 It is written for contributors, and especially for AI agents working on the codebase.
@@ -150,7 +150,7 @@ Operators trust this server with their database, so protecting what goes into it
 - `SAFE-3` **Allowlist, not denylist.** Statement types, syntax node types, functions and extensions are permitted only if listed. Anything unknown is rejected. SQL that fails to parse is rejected.
 - `SAFE-4` **No escape from the transaction.** Statements that end or alter the transaction (`COMMIT`, `ROLLBACK`, `BEGIN`, `SET TRANSACTION`, and anything with the same effect) are rejected.
 - `SAFE-5` **Functions.** A function is added to the allowlist only if it cannot write, cannot execute SQL supplied as a string, cannot read or write the database host's file system, cannot open network connections, and cannot change the state of the session or of the database server. The one exception is the `hypopg` functions, which the tuning tools need and which alter only session-local hypothetical indexes. The pull request states why each added function meets this bar and adds a test.
-- `SAFE-13` **Parser agreement.** The database must read a statement the same way the validator did. Every connection has `standard_conforming_strings` forced on, and restricted mode refuses to run on a connection that does not report it on.
+- `SAFE-13` **Parser agreement.** The database must read a statement the same way the validator did. Every connection has `standard_conforming_strings` forced on. Clients use UTF-8 except with SQL_ASCII databases, where the driver sends UTF-8 bytes with conversion disabled. Restricted mode refuses queries if the connection does not report the required settings.
 - `SAFE-6` **Bounded execution.** Restricted-mode statements are subject to a time limit (30 seconds today).
 - `SAFE-7` **All tools, same driver.** Every tool obtains its database access through the mode-aware driver. No tool opens its own path to the database that skips restricted-mode checks.
 - `SAFE-8` **Honest annotations.** A tool is annotated read-only only if it cannot modify the database in the current mode.
@@ -478,4 +478,5 @@ A new revision is recorded when a requirement is added, removed or changed in me
 
 | Revision | Date | Change |
 |----------|------|--------|
+| 2 | 2026-12-26 | Require client encoding checks in SAFE-13. |
 | 1 | 2026-11-30 | First version. |
