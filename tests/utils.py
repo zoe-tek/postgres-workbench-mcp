@@ -14,7 +14,7 @@ logger = logging.getLogger(__name__)
 
 # HypoPG release tag baked into the test images. Bump deliberately and run the full matrix;
 # .github/workflows/hypopg-update-check.yml opens an issue when a newer release exists.
-HYPOPG_VERSION = "1.4.5"
+HYPOPG_VERSION = "1.4.6"
 
 ALL_POSTGRES_VERSIONS = ["postgres:15", "postgres:16", "postgres:17", "postgres:18", "postgres:19"]
 
