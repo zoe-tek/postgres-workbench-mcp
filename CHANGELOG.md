@@ -1,5 +1,11 @@
 # Release notes
 
+## Unreleased
+
+- Upgrade the MCP SDK to 2.4.1. Enable [HTTP authentication](README.md#http-authentication) with a shared token file or an external OAuth issuer. Omitting both options preserves unauthenticated access.
+- Close the database pool on stdio disconnect or transport failure.
+- Permit zero-argument `pg_ls_archive_statusdir()` in restricted mode for roles with PostgreSQL permission to monitor pending WAL archives.
+
 ## 0.4.0
 
 Postgres Workbench MCP is an independently maintained fork of Crystal DBA’s Postgres MCP Pro. This first release includes upstream fixes merged after [v0.3.0](https://github.com/crystaldba/postgres-mcp/releases/tag/v0.3.0) as well as changes developed in this fork.
