@@ -2,6 +2,8 @@
 
 An independent fork of [Crystal DBA’s Postgres MCP Pro](https://github.com/crystaldba/postgres-mcp).
 
+**0.5.0rc1 is a release candidate for evaluation.** Install the shared wheel with Python 3.12 or later using `uv tool install ./postgres_workbench_mcp-0.5.0rc1-py3-none-any.whl`. The registry commands and Kubernetes image reference below apply only after publication. Start with stdio, a disposable database and a dedicated read-only role. For shared HTTP deployments, configure [authentication](#http-authentication) and TLS.
+
 <div align="center">
 
 <h3>A Postgres MCP server with index tuning, explain plans, health checks, and safe sql execution.</h3>
@@ -33,7 +35,7 @@ Features include:
 - **🛡️ Safe SQL Execution** - configurable access control, including support for read-only mode and safe SQL parsing, making it usable for both development and production.
 
 Postgres Workbench MCP supports the [Standard Input/Output (stdio)](https://modelcontextprotocol.io/docs/concepts/transports#standard-input%2Foutput-stdio), [Server-Sent Events (SSE)](https://modelcontextprotocol.io/docs/concepts/transports#server-sent-events-sse) and Streamable HTTP (`--transport=streamable-http`) transports, for flexibility in different environments.
-The SSE and Streamable HTTP transports have no authentication; see [SSE Transport](#sse-transport) before exposing them on a network.
+The SSE and Streamable HTTP transports default to unauthenticated access. Enable [HTTP authentication](#http-authentication) for shared use and see [SSE Transport](#sse-transport) before exposing them on a network.
 
 For additional background on the original project, see [Crystal DBA’s launch post](https://www.crystaldba.ai/blog/post/announcing-postgres-mcp-server-pro).
 
@@ -41,15 +43,15 @@ For additional background on the original project, see [Crystal DBA’s launch p
 
 ### Installation
 
-Use a PostgreSQL 15–19 database and a dedicated role with read access to the schemas you intend to expose. The examples below target version 0.4.1. Docker images are available for Linux amd64 and arm64 after publication.
+Use a PostgreSQL 15–19 database and a dedicated role with read access to the schemas you intend to expose. The examples below target version 0.5.0rc1. Docker images are available for Linux amd64 and arm64 after publication.
 
 #### Docker
 
 Pull the versioned image. For an MCP client using stdio, pass `DATABASE_URI` from the environment and keep stdin open with `-i`.
 
 ```bash
-docker pull ghcr.io/zoe-tek/postgres-workbench-mcp:0.4.1
-docker run --rm -i -e DATABASE_URI ghcr.io/zoe-tek/postgres-workbench-mcp:0.4.1
+docker pull ghcr.io/zoe-tek/postgres-workbench-mcp:0.5.0rc1
+docker run --rm -i -e DATABASE_URI ghcr.io/zoe-tek/postgres-workbench-mcp:0.5.0rc1
 ```
 
 #### Python
@@ -57,9 +59,9 @@ docker run --rm -i -e DATABASE_URI ghcr.io/zoe-tek/postgres-workbench-mcp:0.4.1
 With Python 3.12 or later, install the package into an isolated tool environment using either command:
 
 ```bash
-uv tool install 'postgres-workbench-mcp==0.4.1'
+uv tool install 'postgres-workbench-mcp==0.5.0rc1'
 # Or, with pipx:
-pipx install 'postgres-workbench-mcp==0.4.1'
+pipx install 'postgres-workbench-mcp==0.5.0rc1'
 ```
 
 Both `postgres-workbench-mcp` and `postgres-mcp` start the server. Run `postgres-workbench-mcp --help` to verify the installation.
@@ -116,7 +118,7 @@ You will now edit the `mcpServers` section of the configuration file.
         "--rm",
         "-e",
         "DATABASE_URI",
-        "ghcr.io/zoe-tek/postgres-workbench-mcp:0.4.1",
+        "ghcr.io/zoe-tek/postgres-workbench-mcp:0.5.0rc1",
         "--access-mode=restricted"
       ],
       "env": {
@@ -141,7 +143,7 @@ The Postgres Workbench MCP Docker image will automatically remap the hostname `l
       "command": "uvx",
       "args": [
         "--from",
-        "postgres-workbench-mcp==0.4.1",
+        "postgres-workbench-mcp==0.5.0rc1",
         "postgres-workbench-mcp",
         "--access-mode=restricted"
       ],
@@ -212,7 +214,7 @@ This section covers both:
 
 Both listen on `localhost:8000` by default.
 
-**These transports have no authentication.** Anyone who can connect to the port can call every tool.
+**These transports have no authentication by default.** Anyone who can connect to the port can call every tool.
 With explicit unrestricted access that includes running arbitrary SQL, including writes and DDL.
 Read [Security](#security) before making the port reachable from other machines.
 
@@ -221,7 +223,7 @@ For example, with Docker run:
 ```bash
 docker run -p 127.0.0.1:8000:8000 \
   -e DATABASE_URI=postgresql://username:password@localhost:5432/dbname \
-  ghcr.io/zoe-tek/postgres-workbench-mcp:0.4.1 --access-mode=restricted --transport=sse
+  ghcr.io/zoe-tek/postgres-workbench-mcp:0.5.0rc1 --access-mode=restricted --transport=sse
 ```
 
 The image's entrypoint adds `--sse-host=0.0.0.0` for the SSE transport, so the server listens on all interfaces inside the container and can be reached through the published port.
@@ -257,11 +259,45 @@ For Windsurf, the format in `mcp_config.json` is slightly different:
 
 For Streamable HTTP, point your client at `http://localhost:8000/mcp` instead; how to select that transport differs between clients.
 
+### HTTP authentication
+
+For SSE and Streamable HTTP, choose at most one option below. The server rejects either option on stdio, conflicting options and unreadable or invalid configuration at startup. With neither option, existing unauthenticated deployments continue to work.
+
+Use TLS at a trusted reverse proxy for remote clients. Forward the Authorization header on **every** request, including SSE message posts. Keep the backend private and add the public hostname to `--allowed-hosts` if the proxy forwards it. All authorized clients share the configured database role and access mode. Prefer `--access-mode=restricted`.
+
+#### Shared bearer token
+
+Generate a random token outside the checkout and mount the file read-only for the server user.
+
+```sh
+(umask 077 && openssl rand -hex 32 > /run/secrets/postgres-mcp-token)
+postgres-workbench-mcp --transport=streamable-http --access-mode=restricted --auth-token-file=/run/secrets/postgres-mcp-token
+```
+
+Configure the client to send `Authorization: Bearer <token>`. The file must contain one bearer token of at least 32 characters. Anyone holding it has the same access. Restart after rotation.
+
+#### OAuth resource server
+
+Start with `--transport=streamable-http --access-mode=restricted --oauth-config=/etc/postgres-mcp/oauth.json`. An example configuration follows.
+
+```json
+{
+  "issuer": "https://id.example.org",
+  "resource": "https://db.example.org/mcp",
+  "jwks_file": "issuer-public-keys.json",
+  "required_scope": "postgres-mcp"
+}
+```
+
+Configure an external OAuth authorization server to issue RS256 signed JWT access tokens with type `at+jwt`, a signing key ID, issuer, resource audience, subject, client ID, JWT ID, issue and expiry times, and the required space-delimited scope. Use the public endpoint as the resource (for SSE, use its public `/sse` URL). The MCP server advertises protected resource metadata in its 401 challenge. Forward the corresponding `/.well-known/oauth-protected-resource/...` path through the proxy. The external issuer handles client sign-in and token issuance.
+
+Obtain the issuer's public JWKS through a trusted channel. Relative paths resolve beside the configuration file. Keys are loaded at startup. Refresh the file and restart during key rotation. Verification is offline, so use short-lived tokens and plan for revocation. Existing open streams can continue until disconnected.
+
 ### Security
 
 See the [security policy](SECURITY.md) to report a suspected vulnerability privately.
 
-The SSE and Streamable HTTP transports do not authenticate clients.
+Without either authentication option, both network transports allow unauthenticated access.
 Any process that can open a TCP connection to the port can use the server with the database role from your connection URI: in unrestricted mode it can run arbitrary SQL, and in restricted mode it can still read any data that role can read.
 
 - **Keep the port on loopback.** Outside Docker, keep the default `localhost` bind address.
@@ -271,7 +307,7 @@ Any process that can open a TCP connection to the port can use the server with t
 - **Use restricted mode** (`--access-mode=restricted`) unless the agent needs to write, so that a client can only run read-only SQL.
 - **Use a least-privilege database role** in the connection URI, so the server can only reach the data it needs.
 
-When the SSE or Streamable HTTP transport listens on an address other than loopback (`localhost`, `127.0.0.0/8` or `::1`), the server logs a startup warning that the port has no authentication.
+When an unauthenticated SSE or Streamable HTTP transport listens on an address other than loopback (`localhost`, `127.0.0.0/8` or `::1`), the server logs a startup warning that the port has no authentication.
 Inside Docker this warning appears even when the port is published on `127.0.0.1` only, because the server listens on `0.0.0.0` in the container and cannot see how Docker publishes the port.
 It also appears when `--allowed-hosts` is given, since allowing Host headers does not limit who can connect.
 
@@ -294,7 +330,7 @@ To accept other names, add them with `--allowed-hosts`, as a comma-separated lis
 
 - `NAME` is a host name, an IPv4 address, or an IPv6 address in brackets such as `[fe80::1]`. Addresses are matched as written, so write an IPv6 address the way clients send it (normally the compressed form, `[fe80::1]` rather than `[fe80:0:0:0:0:0:0:1]`).
 - Entries are added to the localhost defaults; they never replace them.
-- Entries are lowercased. The comparison with the `Host` header is case-sensitive; clients normally send it in lowercase.
+- Hostnames are compared case-insensitively. Port restrictions still apply.
 - The server exits with a usage error (status 2) naming the entry if an entry is empty, contains a wildcard other than the `:*` port (`*`, `*.example.com`), is a URL or path (`http://mcp.example.com`, `mcp.example.com/mcp`), is an IPv6 address without brackets, has a port outside 1-65535, or is not a valid name (for example it contains spaces, `..`, or a leading or trailing dot).
 - At startup the server logs the full list, e.g. `Accepting Host headers: 127.0.0.1:*, localhost:*, [::1]:*, mcp.example.com, mcp.example.com:*`.
 - `--allowed-hosts` only applies to the SSE and Streamable HTTP transports; with stdio it is ignored with a warning.
@@ -306,7 +342,7 @@ For example, in Docker Compose, where another container connects to the server a
 ```yaml
 services:
   postgres-mcp-server:
-    image: ghcr.io/zoe-tek/postgres-workbench-mcp:0.4.1
+    image: ghcr.io/zoe-tek/postgres-workbench-mcp:0.5.0rc1
     environment:
       DATABASE_URI: postgresql://username:password@db:5432/dbname
     command: ["--access-mode=restricted", "--transport=sse", "--allowed-hosts=postgres-mcp-server"]
@@ -647,7 +683,7 @@ Run the server for a trusted administrator or a group of administrators who may 
 
 Restricted mode is the default. It validates SQL against an allowlist and runs queries in read-only transactions with a 30-second statement timeout. Enable `--access-mode=unrestricted` only when administrators need the write privileges granted to the database role.
 
-For local access, use stdio. For HTTP access, the Kubernetes example uses administrator port forwarding. A shared network endpoint requires external authentication and controls that prevent direct access to the backend.
+For local access, use stdio. For HTTP access, the Kubernetes example uses administrator port forwarding. A shared network endpoint requires authentication, TLS and controls that prevent direct access to the backend.
 
 ## Postgres Workbench MCP Development
 
@@ -685,4 +721,4 @@ Contributors and AI agents should read the [product specification](SPEC.md) firs
 
 A push to a `release/**` branch rehearses the release using PostgreSQL 15, 16, 17, 18, and 19, including the index advisor tests. A manual CI run also performs this rehearsal. After lint, the dependency audit, and the full matrix succeed, CI builds a wheel and source distribution and tests the wheel in a fresh environment. Native amd64 and arm64 jobs each build one image, run the Docker integration tests against its digest, scan it, and retain a CycloneDX SBOM and vulnerability report. The rehearsal assembles the multi-platform index in a temporary registry. The resulting OCI archive, index, checksums, and Python distributions are available as workflow artifacts.
 
-Only a pushed version tag matching `pyproject.toml` (for example, `v0.4.1` for package version `0.4.1`) enables public promotion. The same run copies the verified index to GHCR, checks its digest, then uploads the checksummed distributions to PyPI. Before the first public tag, configure the PyPI trusted publisher for repository `zoe-tek/postgres-workbench-mcp`, workflow `build.yml`, and GitHub environment `pypi`. GHCR and PyPI publish separately. If PyPI fails after the image is published, rerun the failed job on that workflow run to use the retained distributions.
+Only a pushed version tag matching `pyproject.toml` (for example, `v0.5.0rc1` for package version `0.5.0rc1`) enables public promotion. The same run copies the verified index to GHCR, checks its digest, then uploads the checksummed distributions to PyPI. Before the first public tag, configure the PyPI trusted publisher for repository `zoe-tek/postgres-workbench-mcp`, workflow `build.yml`, and GitHub environment `pypi`. GHCR and PyPI publish separately. If PyPI fails after the image is published, rerun the failed job on that workflow run to use the retained distributions.

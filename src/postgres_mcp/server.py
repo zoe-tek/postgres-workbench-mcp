@@ -28,6 +28,7 @@ from .artifacts import ExplainPlanArtifact
 from .database_health import DatabaseHealthTool
 from .database_health import HealthType
 from .explain import ExplainPlanTool
+from .http_auth import HttpAuth
 from .http_server import DrainingServer
 from .index.index_opt_base import MAX_NUM_INDEX_TUNING_QUERIES
 from .index.llm_opt import LLMOptimizerTool
@@ -442,7 +443,8 @@ def check_advisor_method(method: str) -> None:
 
 
 @mcp.tool(
-    description="Analyze frequently executed queries in the database and recommend optimal indexes",
+    description="Analyze frequently executed queries in the database and recommend optimal indexes. "
+    "Experimental method=llm sends query text, plans and index details to OpenAI and requires --enable-llm-advisor.",
     annotations=ToolAnnotations(
         title="Analyze Workload Indexes",
         read_only_hint=True,
@@ -470,7 +472,8 @@ async def analyze_workload_indexes(
 
 
 @mcp.tool(
-    description="Analyze a list of (up to 10) SQL queries and recommend optimal indexes",
+    description="Analyze a list of (up to 10) SQL queries and recommend optimal indexes. "
+    "Experimental method=llm sends query text, plans and index details to OpenAI and requires --enable-llm-advisor.",
     annotations=ToolAnnotations(
         title="Analyze Query Indexes",
         read_only_hint=True,
@@ -628,9 +631,20 @@ async def main():
         action="store_true",
         help="Allow index tools to send query text, plans and index details to the configured OpenAI endpoint when method=llm is requested",
     )
+    auth_group = parser.add_mutually_exclusive_group()
+    auth_group.add_argument("--auth-token-file", help="File containing a shared HTTP bearer token")
+    auth_group.add_argument("--oauth-config", help="JSON file configuring OAuth access token verification")
     args = parser.parse_args()
     global llm_advisor_enabled
     llm_advisor_enabled = args.enable_llm_advisor
+    auth = None
+    if args.auth_token_file is not None or args.oauth_config is not None:
+        if args.transport == "stdio":
+            parser.error("HTTP authentication requires sse or streamable-http")
+        try:
+            auth = HttpAuth(args.auth_token_file, args.oauth_config)
+        except Exception:
+            parser.error("Cannot load HTTP authentication configuration")
 
     # Store the access mode in the global variable
     global current_access_mode
@@ -682,7 +696,11 @@ async def main():
         install_stdio_signal_handlers()
         if args.allowed_hosts is not None:
             logger.warning("--allowed-hosts only applies to the sse and streamable-http transports; ignoring it")
-        await mcp.run_stdio_async()
+        try:
+            await mcp.run_stdio_async()
+        finally:
+            if not shutdown_in_progress:
+                await db_connection.close()
     else:
         if args.transport == "sse":
             host, port = args.sse_host, args.sse_port
@@ -692,16 +710,19 @@ async def main():
             run_transport = run_streamable_http
         settings = host_check_settings(args.allowed_hosts or [])
         logger.info(f"Accepting Host headers: {', '.join(settings.allowed_hosts)}")
-        warn_if_exposed(args.transport, host, port)
+        if auth is None:
+            warn_if_exposed(args.transport, host, port)
         try:
-            await run_transport(host=host, port=port, transport_security=settings)
+            await run_transport(host=host, port=port, transport_security=settings, auth=auth)
         finally:
             await db_connection.close()
             logger.info("Closed database connections")
 
 
-async def serve_http(build_app, *, host, port, transport_security):
+async def serve_http(build_app, *, host, port, transport_security, auth=None):
     app = build_app(host=host, transport_security=transport_security)
+    if auth is not None:
+        app = auth.protect(app, transport_security)
     await DrainingServer(app, host, port, mcp.settings.log_level.lower()).serve()
 
 

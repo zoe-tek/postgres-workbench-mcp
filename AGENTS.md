@@ -16,7 +16,7 @@ restricted mode.
   transaction control such as `COMMIT` and `ROLLBACK`.
 - `execute_sql` is registered in `main()`, not with a decorator, so it can carry different MCP
   annotations per access mode. Follow that pattern for any new tool whose behavior depends on the mode.
-- The `sse` and `streamable-http` transports have no authentication. Keep the Host header allowlist
+- The `sse` and `streamable-http` transports support optional HTTP authentication. Keep the Host header allowlist
   (`allowed_hosts.py`) and the startup warning for non-loopback binds (`network_exposure.py`) in place.
 
 ## Checks to run
@@ -125,7 +125,7 @@ skips if that exact commit already passed a full run. Branch protection should r
 ## Dependencies
 
 - Use `uv` for development, not pip or pipx. The build backend is hatchling.
-- Main libraries: `mcp` (FastMCP), psycopg 3 (async), `pglast` (SQL parsing for restricted mode),
+- Main libraries: `mcp` (MCPServer), psycopg 3 (async), `pglast` (SQL parsing for restricted mode),
   pydantic, and `instructor` with `openai` for the experimental LLM index optimizer (`method="llm"`,
   which needs `OPENAI_API_KEY`).
 - Add dev dependencies to `[dependency-groups] dev` in `pyproject.toml`.

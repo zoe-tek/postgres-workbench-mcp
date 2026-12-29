@@ -435,13 +435,21 @@ def test_sse_allowed_hosts_through_entrypoint(sse_server_allowed_hosts: Server) 
     ), logs
     assert expected_warning("sse", restricted=False) in logs
 
-    accepted = ("mcp.example.com", "mcp.example.com:443", "proxy.internal:9443", "other.example:1", f"localhost:{port}")
+    accepted = (
+        "mcp.example.com",
+        "mcp.example.com:443",
+        "proxy.internal:9443",
+        "other.example:1",
+        "OTHER.EXAMPLE:1",
+        "MCP.EXAMPLE.COM",
+        f"localhost:{port}",
+    )
     for host in accepted:
         resp = http_request(port, "/sse", host)
         assert resp.status == 200, f"Host {host}: {resp}"
 
-    # Unlisted names, other ports, a NAME:* entry without a port, and a different case.
-    rejected = ("evil.example.com", "proxy.internal", "proxy.internal:9444", "other.example", "OTHER.EXAMPLE:1", "MCP.EXAMPLE.COM")
+    # Unlisted names, other ports, and a NAME:* entry without a port.
+    rejected = ("evil.example.com", "proxy.internal", "proxy.internal:9444", "other.example")
     for host in rejected:
         resp = http_request(port, "/sse", host)
         assert (resp.status, resp.body) == (421, "Invalid Host header"), f"Host {host}: {resp}"

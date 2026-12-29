@@ -1,5 +1,15 @@
 # Release notes
 
+## 0.5.0rc1
+
+This candidate builds on 0.4.1 for workplace evaluation. Python 3.12 or later is required.
+
+- Enable [HTTP authentication](README.md#http-authentication) on SSE or Streamable HTTP with either a mounted bearer token file or an external OAuth issuer and local public JWKS. Restart after key rotation. Without either option, network access remains unauthenticated.
+- Upgrade the MCP Python SDK to 2.4.1. Hostnames now match case-insensitively. Port restrictions remain in effect.
+- Close the PostgreSQL pool when stdio exits or raises. The index advisor descriptions now explain what the optional LLM method sends to OpenAI.
+
+Restricted SQL remains the default. All clients share the database role. Use test data and a least-privilege account. The restricted-mode limitation documented in 0.4.1 still applies. To roll back, stop the candidate, remove its HTTP authentication options and restore 0.4.1 behind the previous access controls.
+
 ## 0.4.1
 
 - Backport [upstream #267](https://github.com/crystaldba/postgres-mcp/pull/267) to keep pooled connections and the restricted SQL validator in agreement about client encoding. Includes SQL_ASCII compatibility and regression tests.
