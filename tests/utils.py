@@ -142,7 +142,8 @@ def create_postgres_container(version: str) -> Generator[Tuple[str, str], None, 
 
         while time.time() < deadline and not is_ready:
             try:
-                exit_code, output = container.exec_run("pg_isready")
+                # The temporary initialization server accepts Unix sockets before TCP is ready.
+                exit_code, output = container.exec_run(["pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", postgres_db])
                 if exit_code == 0:
                     logger.info(f"PostgreSQL in container {container_name} is ready")
                     is_ready = True
