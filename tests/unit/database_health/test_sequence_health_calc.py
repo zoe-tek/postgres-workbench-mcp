@@ -1,5 +1,8 @@
 """Unit tests for SequenceHealthCalc, specifically _parse_sequence_name parsing."""
 
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
 import pytest
 
 from postgres_mcp.database_health.sequence_health_calc import SequenceHealthCalc
@@ -58,18 +61,35 @@ class TestParseSequenceName:
         assert schema == "public"
         assert name == "UpperCaseOrders_id_seq"
 
-    # Known limitation: sequence names containing dots
-    # This test documents the current behavior (which is incorrect for this edge case)
-    @pytest.mark.xfail(reason="Known limitation: dots in sequence names not supported")
     def test_sequence_name_with_dot(self, calc):
-        """Sequence names containing dots are not correctly parsed.
-
-        This is a known limitation. In PostgreSQL, you can have a sequence
-        named "my.seq" (with a literal dot), which would be stored as:
-        nextval('"my.seq"'::regclass)
-
-        The current parser incorrectly splits this as schema="my", name="seq".
-        """
+        """A quoted dot is part of the name, not a schema separator."""
         schema, name = calc._parse_sequence_name("nextval('\"my.seq\"'::regclass)")
         assert schema == "public"
         assert name == "my.seq"
+
+    @pytest.mark.parametrize(
+        ("reference", "expected"),
+        [
+            ('"sales.eu"."order.id"', ("sales.eu", "order.id")),
+            ('public."an""id.seq"', ("public", 'an"id.seq')),
+            ("\"O''Brien.seq\"", ("public", "O'Brien.seq")),
+            ('"sales.eu".order_id', ("sales.eu", "order_id")),
+            ('"unterminated', ("public", "")),
+            ("a.b.c", ("public", "")),
+            ("a..b", ("public", "")),
+        ],
+    )
+    def test_qualified_identifiers(self, calc, reference, expected):
+        assert calc._parse_sequence_name(f"nextval(('{reference}'::text)::regclass)") == expected
+
+
+@pytest.mark.asyncio
+async def test_sequence_privilege_uses_literal_and_from_uses_identifier():
+    driver = AsyncMock()
+    column = dict(table="orders", column="id", column_type="integer", default_value="nextval('\"O''Brien.seq\"'::regclass)")
+    driver.execute_query.side_effect = [[SimpleNamespace(cells=column)], [SimpleNamespace(cells={"last_value": 2_000_000_000, "readable": True})]]
+    warning = await SequenceHealthCalc(driver).sequence_danger_check()
+    assert "public.O'Brien.seq" in warning
+    sql = driver.execute_query.await_args.args[0]
+    assert "has_sequence_privilege('\"public\".\"O''Brien.seq\"', 'SELECT')" in sql
+    assert 'FROM "public"."O\'Brien.seq"' in sql

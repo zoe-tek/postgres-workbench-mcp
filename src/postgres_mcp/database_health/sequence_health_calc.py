@@ -102,15 +102,16 @@ class SequenceHealthCalc:
             max_value = 2147483647 if seq["column_type"] == "integer" else 9223372036854775807
 
             # Get sequence attributes
+            qualified = Identifier(schema, sequence)
             attrs = await SafeSqlDriver.execute_param_query(
                 self.sql_driver,
                 """
                 SELECT
-                    has_sequence_privilege('{}', 'SELECT') AS readable,
+                    has_sequence_privilege({}, 'SELECT') AS readable,
                     last_value
                 FROM {}
                 """,
-                [Identifier(schema, sequence), Identifier(schema, sequence)],
+                [qualified.as_string(), qualified],
             )
 
             if not attrs:
@@ -144,21 +145,21 @@ class SequenceHealthCalc:
         - nextval('"UpperCaseSeq"'::regclass)
         - nextval('"Schema"."Seq"'::regclass)
 
-        Note: Sequence names containing literal dots (e.g., "my.seq") are not
-        supported and will be incorrectly parsed as schema.name.
+        Dots inside quoted identifiers are literal parts of the name.
         """
         # Extract the sequence reference from inside the single quotes
         # Handles both nextval('...') and nextval(('...'::text)::regclass)
-        match = re.search(r"nextval\(\(?'([^']+)'", default_value)
+        match = re.search(r"nextval\(\(?'((?:[^']|'')+)'", default_value)
         if not match:
             return "public", ""
 
-        clean_value = match.group(1)
-        # Remove quotes so sql.Identifier can add them correctly
-        clean_value = clean_value.replace('"', "")
+        reference = match.group(1).replace("''", "'")
+        identifier = r'"(?:[^"]|"")+"|[^.\s"]+'
+        parts = re.fullmatch(rf"\s*(?:({identifier})\s*\.\s*)?({identifier})\s*", reference)
+        if not parts:
+            return "public", ""
 
-        # Split into schema and sequence
-        parts = clean_value.split(".")
-        if len(parts) == 1:
-            return "public", parts[0]  # Default to public schema
-        return parts[0], parts[1]
+        def unquote(name: str) -> str:
+            return name[1:-1].replace('""', '"') if name.startswith('"') else name
+
+        return unquote(parts[1] or "public"), unquote(parts[2])
