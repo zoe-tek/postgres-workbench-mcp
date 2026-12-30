@@ -1,4 +1,3 @@
-import asyncio
 from typing import Generator
 
 import pytest
@@ -22,13 +21,6 @@ ALLOWED_STRICT_SKIPS = (
     # The same check runs on every matrix version through the Docker fixture.
     "DATABASE_URI is not set",
 )
-
-
-# Define a custom event loop policy that handles cleanup better
-@pytest.fixture(scope="session")
-def event_loop_policy():
-    """Create and return a custom event loop policy for tests."""
-    return asyncio.DefaultEventLoopPolicy()
 
 
 @pytest.fixture(scope="class", params=selected_postgres_versions())

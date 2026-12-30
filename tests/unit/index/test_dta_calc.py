@@ -1189,6 +1189,28 @@ async def test_enumerate_greedy_pareto_cost_benefit(async_sql_driver):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("budget_mb", "alpha", "use_wide"), [(1, 0.0, False), (2, 0.0, True), (2, 2.0, False)])
+async def test_composite_index_budget_and_storage_penalty(create_dta, monkeypatch, budget_mb, alpha, use_wide):
+    """An exact budget fit is allowed, but storage cost can still outweigh a speedup."""
+    narrow = IndexRecommendation(table="t", columns=("a",))
+    wide = IndexRecommendation(table="t", columns=("a", "b"))
+    mib = 1024 * 1024
+    create_dta.budget_mb = budget_mb
+    create_dta.pareto_alpha = alpha
+    monkeypatch.setattr(create_dta, "_check_time", lambda: False)
+    monkeypatch.setattr(create_dta, "_get_table_size", AsyncMock(return_value=4 * mib))
+    monkeypatch.setattr(create_dta, "_estimate_index_size", AsyncMock(side_effect=lambda table, columns: len(columns) * mib))
+
+    async def cost(queries, config):
+        return 500.0 if wide.index_definition in config else 600.0
+
+    monkeypatch.setattr(create_dta, "_evaluate_configuration_cost", cost)
+    selected, final_cost = await create_dta._enumerate_greedy([], set(), 1000.0, {narrow, wide})
+    assert selected == ({wide} if use_wide else {narrow})
+    assert final_cost == (500.0 if use_wide else 600.0)
+
+
+@pytest.mark.asyncio
 async def test_enumerate_greedy_prefers_smallest_index_on_cost_tie(async_sql_driver):
     """Candidates that tie on planner cost must resolve to the smallest index, not to set order.
 

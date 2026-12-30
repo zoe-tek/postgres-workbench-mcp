@@ -81,6 +81,10 @@ async def test_http_shutdown_delivers_active_query(test_postgres_connection_stri
             async with httpx2.AsyncClient() as probe:
                 path = "/messages/" if transport == "sse" else "/mcp"
                 assert (await probe.post(url + path, json={})).status_code == 401
+                invalid = secrets.token_urlsafe(32)
+                denied = await probe.post(url + path, json={}, headers={"Authorization": f"Bearer {invalid}"})
+                assert denied.status_code == 401
+                assert invalid not in denied.text
                 assert (await probe.get(url + ("/sse" if transport == "sse" else "/mcp"))).status_code == 401
             http = httpx2.AsyncClient(headers=headers)
             connection = sse_client(url + "/sse", headers=headers) if transport == "sse" else streamable_http_client(url + "/mcp", http_client=http)
@@ -111,5 +115,6 @@ async def test_http_shutdown_delivers_active_query(test_postgres_connection_stri
                 await server.wait()
     output = log_path.read_text()
     assert token not in output
+    assert invalid not in output
     assert "Closed database connections" in output
     assert "Traceback" not in output
