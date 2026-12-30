@@ -7,11 +7,13 @@ def summary(root: ET.Element) -> str:
     cases = list(root.iter("testcase"))
     if not cases:
         raise ValueError("JUnit report contains no test cases")
-    counts = dict.fromkeys(("Passed", "Failed", "Errors", "Skipped"), 0)
+    counts = dict.fromkeys(("Passed", "Failed", "Errors", "Skipped", "Expected failures"), 0)
     for case in cases:
         for tag, status in (("error", "Errors"), ("failure", "Failed"), ("skipped", "Skipped")):
-            if case.find(tag) is not None:
-                counts[status] += 1
+            outcome = case.find(tag)
+            if outcome is not None:
+                key = "Expected failures" if tag == "skipped" and outcome.get("type") == "pytest.xfail" else status
+                counts[key] += 1
                 break
         else:
             counts["Passed"] += 1
