@@ -45,7 +45,6 @@ def retry(max_attempts=3, delay=1):
 async def db_connection(test_postgres_connection_string):
     """Create a connection to the test database."""
     connection_string, version = test_postgres_connection_string
-    logger.info(f"Using connection string: {connection_string}")
     logger.info(f"Using version: {version}")
     driver = SqlDriver(engine_url=connection_string)
 
@@ -1235,7 +1234,7 @@ async def test_storage_cost_tradeoff(db_connection, create_dta):
     )
 
     # Analyze table for accurate statistics
-    await db_connection.execute_query("ANALYZE wide_table")
+    await db_connection.execute_query("ANALYZE wide_table", force_readonly=False)
 
     # Create queries that would benefit from indexes with varying size-to-benefit ratios
     queries = [
@@ -1277,16 +1276,12 @@ async def test_storage_cost_tradeoff(db_connection, create_dta):
         },
     ]
 
-    # Execute queries to build statistics
-    for query_info in queries:
-        for _ in range(query_info["calls"]):
-            await db_connection.execute_query(query_info["query"])
-
+    # Pass call counts directly: query_list ignores pg_stat_statements frequencies.
     # First test with high storage sensitivity (alpha=5.0)
     # This should favor small indexes with good benefit/cost ratio
     dta.pareto_alpha = 5.0  # Very sensitive to storage costs
 
-    session_storage_sensitive = await dta.analyze_workload(query_list=[q["query"] for q in queries], min_calls=1, min_avg_time_ms=1.0)
+    session_storage_sensitive = await dta.analyze_workload(workload=[q.copy() for q in queries])
 
     # Check that we have recommendations
     assert isinstance(session_storage_sensitive, IndexTuningResult)
@@ -1303,7 +1298,7 @@ async def test_storage_cost_tradeoff(db_connection, create_dta):
     # This should include more indexes, even larger ones
     dta.pareto_alpha = 0.5  # Less sensitive to storage costs
 
-    session_performance_focused = await dta.analyze_workload(query_list=[q["query"] for q in queries], min_calls=1, min_avg_time_ms=1.0)
+    session_performance_focused = await dta.analyze_workload(workload=[q.copy() for q in queries])
 
     # Should include more recommendations
     assert len(session_performance_focused.recommendations) >= len(session_storage_sensitive.recommendations)
