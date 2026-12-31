@@ -1,15 +1,22 @@
 import logging
+import math
 import os
 import time
 from functools import wraps
+from itertools import combinations
 
 import pytest
 import pytest_asyncio
+from pglast import parse_sql
+from pglast.ast import SelectStmt
+from psycopg.sql import Identifier
 from utils import skip_or_fail
 
 from postgres_mcp.index.dta_calc import DatabaseTuningAdvisor
 from postgres_mcp.index.index_opt_base import IndexTuningResult
 from postgres_mcp.sql import DbConnPool
+from postgres_mcp.sql import IndexDefinition
+from postgres_mcp.sql import SafeSqlDriver
 from postgres_mcp.sql import SqlDriver
 
 logger = logging.getLogger(__name__)
@@ -45,7 +52,6 @@ def retry(max_attempts=3, delay=1):
 async def db_connection(test_postgres_connection_string):
     """Create a connection to the test database."""
     connection_string, version = test_postgres_connection_string
-    logger.info(f"Using connection string: {connection_string}")
     logger.info(f"Using version: {version}")
     driver = SqlDriver(engine_url=connection_string)
 
@@ -548,337 +554,201 @@ async def test_join_order_benchmark(db_connection, setup_test_tables, create_dta
             logger.warning(f"Error during cleanup: {e}")
 
 
+@pytest_asyncio.fixture
+async def grid_advisor(db_connection, create_dta):
+    # Each (a, b) pair occurs once, with neither column in physical sort order.
+    # Use a regular table because the driver can switch pool connections.
+    await db_connection.execute_query(
+        """CREATE TABLE dta_grid AS
+           SELECT i % 200 AS a, (i / 200 + i % 200) % 150 AS b, repeat('x', 96) AS payload
+           FROM generate_series(0, 29999) AS g(i)""",
+        force_readonly=False,
+    )
+    try:
+        await db_connection.execute_query("ANALYZE dta_grid", force_readonly=False)
+        yield create_dta
+    finally:
+        await db_connection.execute_query("DROP TABLE dta_grid", force_readonly=False)
+
+
+async def grid_cost(advisor, query, *keys):
+    indexes = frozenset(IndexDefinition("dta_grid", key) for key in keys)
+    plan = await advisor.get_explain_plan_with_indexes(query, indexes)
+    cost = advisor.extract_cost_from_json_plan(plan)
+    assert math.isfinite(cost) and cost > 0
+    return cost
+
+
 @pytest.mark.asyncio
-@pytest.mark.skip(reason="Skipping multi-column indexes test for now")
-async def test_multi_column_indexes(db_connection, setup_test_tables, create_dta):
-    """Test that DTA can recommend multi-column indexes when appropriate."""
-    dta = create_dta
+async def test_grid_restricted_btree_fallback(grid_advisor, db_connection, monkeypatch):
+    # Keep the wide column eligible for candidate generation (unbounded long text is excluded).
+    await db_connection.execute_query("ALTER TABLE dta_grid ALTER COLUMN payload TYPE varchar(96)", force_readonly=False)
+    await db_connection.execute_query("ANALYZE dta_grid", force_readonly=False)
+    # Withhold only the hypothetical sizes; all SQL still runs in restricted mode.
+    restricted = SafeSqlDriver(db_connection)
+    execute = restricted.execute_query
 
-    # Create test tables designed to benefit from multi-column indexes
-    await db_connection.execute_query(
-        """
-    DROP TABLE IF EXISTS sales;
-    DROP TABLE IF EXISTS customers;
-    DROP TABLE IF EXISTS products;
+    async def without_sizes(query, *args, **kwargs):
+        rows = await execute(query, *args, **kwargs)
+        return [] if "hypopg_relation_size" in query else rows
 
-    CREATE TABLE customers (
-        id SERIAL PRIMARY KEY,
-        region VARCHAR(50),
-        city VARCHAR(100),
-        age INTEGER,
-        income_level VARCHAR(20),
-        signup_date DATE
-    );
+    monkeypatch.setattr(restricted, "execute_query", without_sizes)
+    advisor = DatabaseTuningAdvisor(sql_driver=restricted)
+    query = "select * from dta_grid where a = 17 and payload = 'x'"
+    stmt = parse_sql(query)[0].stmt
+    assert isinstance(stmt, SelectStmt)
+    candidates = await advisor.generate_candidates([(query, stmt, 1.0)], set())
+    sizes = {c.columns: c.estimated_size_bytes for c in candidates}
+    assert 0 < sizes[("a",)] < 1024 * 1024 < sizes[("a", "payload")]
 
-    CREATE TABLE products (
-        id SERIAL PRIMARY KEY,
-        category VARCHAR(50),
-        subcategory VARCHAR(50),
-        price DECIMAL(10,2),
-        availability BOOLEAN,
-        launch_date DATE
-    );
 
-    CREATE TABLE sales (
-        id SERIAL PRIMARY KEY,
-        customer_id INTEGER REFERENCES customers(id),
-        product_id INTEGER REFERENCES products(id),
-        sale_date DATE,
-        quantity INTEGER,
-        total_amount DECIMAL(12,2),
-        payment_method VARCHAR(20),
-        status VARCHAR(20)
-    );
-    """,
-        force_readonly=False,
+@pytest.mark.asyncio
+async def test_grid_composite_beats_single_columns(grid_advisor):
+    query = "select * from dta_grid where a = 17 and b = 23"
+    result = await grid_advisor.analyze_workload(query_list=[query])
+    assert result.error is None
+    assert len(result.recommendations) == 1
+    rec = result.recommendations[0]
+    assert rec.table == "dta_grid" and set(rec.columns) == {"a", "b"}
+    composite = await grid_cost(grid_advisor, query, rec.columns)
+    assert composite == rec.individual_recommendation_cost
+    assert composite < rec.individual_base_cost
+    for key in (("a",), ("b",)):
+        assert composite < await grid_cost(grid_advisor, query, key)
+
+
+@pytest.mark.asyncio
+async def test_grid_weight_reversal(grid_advisor):
+    # Restrict to singletons so the competing configurations are unambiguous.
+    grid_advisor.max_index_width = 1
+    for hot in ("a", "b"):
+        workload = [{"query": f"select * from dta_grid where {key} = 17", "calls": 1000 if key == hot else 1} for key in ("a", "b")]
+        result = await grid_advisor.analyze_workload(workload=workload)
+        assert result.error is None
+        assert [rec.columns for rec in result.recommendations] == [(hot,)]
+        rec = result.recommendations[0]
+        expected = sum([q["calls"] * await grid_cost(grid_advisor, q["query"], rec.columns) for q in workload]) / len(workload)
+        assert rec.individual_recommendation_cost == pytest.approx(expected)
+        assert expected < rec.individual_base_cost
+
+
+@pytest.mark.asyncio
+async def test_grid_storage_objective_boundary(grid_advisor, db_connection, record_testsuite_property):
+    # A single candidate makes the break-even alpha measurable without relying
+    # on result ordering or a PostgreSQL-version-specific planner cost.
+    query = "select * from dta_grid where a = 17"
+    grid_advisor.pareto_alpha = 0.0
+    baseline = await grid_advisor.analyze_workload(query_list=[query])
+    assert baseline.error is None and len(baseline.recommendations) == 1
+    rec = baseline.recommendations[0]
+    assert rec.columns == ("a",) and rec.estimated_size_bytes > 0
+    # HypoPG state is session-local: create and measure in one checkout.
+    # These are independent estimates, not measurements of a physical index.
+    sizes = await db_connection.execute_query(
+        """SELECT hypopg_reset();
+           SELECT hypopg_relation_size(indexrelid) AS bytes
+           FROM hypopg_create_index('CREATE INDEX ON dta_grid USING btree (a)')"""
     )
+    assert sizes and len(sizes) == 1
+    hypopg_bytes = sizes[0].cells["bytes"]
+    assert hypopg_bytes > 0
+    record_testsuite_property("dta_grid_advisor_bytes", rec.estimated_size_bytes)
+    record_testsuite_property("dta_grid_hypopg_bytes", hypopg_bytes)
+    record_testsuite_property("dta_grid_hypopg_to_advisor_ratio", hypopg_bytes / rec.estimated_size_bytes)
+    rows = await db_connection.execute_query("SELECT pg_total_relation_size('dta_grid') AS bytes")
+    assert rows and rows[0].cells["bytes"] > 0
+    space_penalty = math.log1p(rec.estimated_size_bytes / rows[0].cells["bytes"])
+    benefit = math.log(rec.individual_base_cost / rec.individual_recommendation_cost)
+    assert math.isfinite(benefit) and benefit > 0
+    threshold = benefit / space_penalty
+    for factor in (0.5, 2.0):
+        grid_advisor.pareto_alpha = threshold * factor
+        result = await grid_advisor.analyze_workload(query_list=[query])
+        assert result.error is None
+        if factor < 1:
+            assert [(r.columns, r.estimated_size_bytes) for r in result.recommendations] == [(rec.columns, rec.estimated_size_bytes)]
+        else:
+            assert result.recommendations == []
 
-    # Create highly correlated data with strong patterns
-    await db_connection.execute_query(
-        """
-    -- Insert customers with strong region-city correlation
-    INSERT INTO customers (region, city, age, income_level, signup_date)
-    SELECT
-        CASE WHEN i % 4 = 0 THEN 'North'
-             WHEN i % 4 = 1 THEN 'South'
-             WHEN i % 4 = 2 THEN 'East'
-             ELSE 'West' END,
-        -- Make city strongly correlated with region (each region has specific cities)
-        CASE WHEN i % 4 = 0 THEN (ARRAY['NYC', 'Boston', 'Chicago'])[1 + (i % 3)]
-             WHEN i % 4 = 1 THEN (ARRAY['Miami', 'Dallas', 'Houston'])[1 + (i % 3)]
-             WHEN i % 4 = 2 THEN (ARRAY['Philadelphia', 'DC', 'Atlanta'])[1 + (i % 3)]
-             ELSE (ARRAY['LA', 'Seattle', 'Portland'])[1 + (i % 3)] END,
-        25 + (i % 50),
-        (ARRAY['Low', 'Medium', 'High', 'Premium'])[1 + (i % 4)],
-        CURRENT_DATE - ((i % 1000) || ' days')::INTERVAL
-    FROM generate_series(1, 5000) i;
 
-    -- Insert products with strong category-subcategory-price correlation
-    INSERT INTO products (category, subcategory, price, availability, launch_date)
-    SELECT
-        CASE WHEN i % 5 = 0 THEN 'Electronics'
-             WHEN i % 5 = 1 THEN 'Clothing'
-             WHEN i % 5 = 2 THEN 'Home'
-             WHEN i % 5 = 3 THEN 'Sports'
-             ELSE 'Books' END,
-        -- Make subcategory strongly correlated with category
-        CASE WHEN i % 5 = 0 THEN (ARRAY['Phones', 'Computers', 'TVs'])[1 + (i % 3)]
-             WHEN i % 5 = 1 THEN (ARRAY['Shirts', 'Pants', 'Shoes'])[1 + (i % 3)]
-             WHEN i % 5 = 2 THEN (ARRAY['Kitchen', 'Bedroom', 'Living'])[1 + (i % 3)]
-             WHEN i % 5 = 3 THEN (ARRAY['Football', 'Basketball', 'Tennis'])[1 + (i % 3)]
-             ELSE (ARRAY['Fiction', 'NonFiction', 'Reference'])[1 + (i % 3)] END,
-        -- Make price bands correlated with category and subcategory
-        CASE WHEN i % 5 = 0 THEN 500 + (i % 5) * 100  -- Electronics: expensive
-             WHEN i % 5 = 1 THEN 50 + (i % 10) * 5    -- Clothing: mid-range
-             WHEN i % 5 = 2 THEN 100 + (i % 7) * 10   -- Home: varied
-             WHEN i % 5 = 3 THEN 30 + (i % 15) * 2    -- Sports: cheaper
-             ELSE 15 + (i % 20)                       -- Books: cheapest
-        END,
-        i % 10 != 0, -- 90% available
-        CURRENT_DATE - ((i % 500) || ' days')::INTERVAL
-    FROM generate_series(1, 1000) i;
-
-    -- Insert sales with strong patterns conducive to multi-column indexes
-    INSERT INTO sales (customer_id, product_id, sale_date, quantity, total_amount, payment_method, status)
-    SELECT
-        1 + (i % 5000),
-        1 + (i % 1000),
-        CURRENT_DATE - ((i % 365) || ' days')::INTERVAL,
-        1 + (i % 5),
-        (random() * 1000 + 50)::numeric(12,2),
-        CASE WHEN i % 50 < 25 THEN 'Credit'       -- Make payment method and status correlated
-             WHEN i % 50 < 40 THEN 'Debit'
-             WHEN i % 50 < 48 THEN 'PayPal'
-             ELSE 'Cash' END,
-        CASE WHEN i % 50 < 25 THEN 'Completed'    -- Status correlates with payment method
-             WHEN i % 50 < 40 THEN 'Pending'
-             WHEN i % 50 < 48 THEN 'Processing'
-             ELSE 'Canceled' END
-    FROM generate_series(1, 20000) i;
-    """,
-        force_readonly=False,
-    )
-
-    # Analyze tables to update statistics (CRUCIAL for correct index recommendations)
-    await db_connection.execute_query("ANALYZE customers, products, sales", force_readonly=False)
-
-    # Clear pg_stat_statements
-    await db_connection.execute_query("SELECT pg_stat_statements_reset()", force_readonly=False)
-
-    # Define queries that explicitly benefit from multi-column indexes
-    # Use more extreme selectivity patterns and include ORDER BY clauses
-    multi_column_queries = [
-        {
-            "query": """
-            SELECT * FROM customers
-            WHERE region = 'North' AND city = 'NYC'
-            ORDER BY age DESC
-            -- Needs (region, city) index - very selective
-            """,
-            "calls": 100,
-        },
-        {
-            "query": """
-            SELECT * FROM products
-            WHERE category = 'Electronics' AND subcategory = 'Phones'
-            AND price BETWEEN 500 AND 600
-            ORDER BY launch_date
-            -- Needs (category, subcategory, price) index
-            """,
-            "calls": 120,
-        },
-        {
-            "query": """
-            SELECT s.*, c.region
-            FROM sales s
-            JOIN customers c ON s.customer_id = c.id
-            WHERE s.sale_date > CURRENT_DATE - INTERVAL '30 days'
-            AND s.status = 'Completed'
-            ORDER BY s.sale_date DESC LIMIT 100
-            -- Needs (sale_date, status) index
-            """,
-            "calls": 150,
-        },
-        {
-            "query": """
-            SELECT s.sale_date, s.quantity, s.total_amount
-            FROM sales s
-            WHERE s.customer_id BETWEEN 100 AND 500
-            AND s.product_id = 42
-            ORDER BY s.sale_date
-            -- Needs (customer_id, product_id) index
-            """,
-            "calls": 80,
-        },
-        {
-            "query": """
-            SELECT COUNT(*), SUM(total_amount)
-            FROM sales
-            WHERE payment_method = 'Credit' AND status = 'Completed'
-            GROUP BY sale_date
-            HAVING COUNT(*) > 5
-            -- Needs (payment_method, status) index
-            """,
-            "calls": 90,
-        },
-    ]
-
-    # Ensure each query executes multiple times to build statistics
-    for query_info in multi_column_queries:
-        # Run each query multiple times to make sure it appears in query stats
-        for _ in range(3):  # Execute each query 3 times for better stats
-            try:
-                await db_connection.execute_query(query_info["query"])
-            except Exception as e:
-                logger.warning(f"Query execution error (expected during testing): {e}")
-
-    # Manually populate query stats in session class to ensure proper weighting
-    workload = []
-    for i, query_info in enumerate(multi_column_queries):
-        workload.append(
-            {
-                "query": query_info["query"],
-                "queryid": 1000 + i,  # Made-up queryid
-                "calls": query_info["calls"],
-                "avg_exec_time": 50.0,  # Significant execution time
-                "min_exec_time": 10.0,
-                "max_exec_time": 100.0,
-                "mean_exec_time": 50.0,
-                "stddev_exec_time": 10.0,
-                "rows": 100,
-            }
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("case", "column", "value"),
+    [
+        ("grid", "a", 17),
+        ("unique", "unique_key", 17),
+        ("skew", "skew_key", 17),
+        ("wide", "wide_key", "0" * 62 + "17"),
+    ],
+)
+async def test_physical_index_size_and_budget(grid_advisor, db_connection, record_testsuite_property, case, column, value):
+    """Measure the same B-tree before and after creation, only in the disposable fixture."""
+    if case != "grid":
+        # a * 150 + b covers 0..29999 once. Half the skewed rows share key 0.
+        await db_connection.execute_query(
+            """ALTER TABLE dta_grid
+               ADD COLUMN unique_key integer GENERATED ALWAYS AS (a * 150 + b) STORED,
+               ADD COLUMN skew_key integer GENERATED ALWAYS AS (CASE WHEN a >= 100 THEN 0 ELSE (a * 150 + b) % 200 END) STORED,
+               ADD COLUMN wide_key varchar(64) GENERATED ALWAYS AS (lpad((a * 150 + b)::text, 64, '0')) STORED""",
+            force_readonly=False,
         )
+        await db_connection.execute_query("ANALYZE dta_grid", force_readonly=False)
 
-    # Analyze with both workload sources to maximize chances of finding patterns
-    session = await dta.analyze_workload(
-        workload=workload,  # Use the manually populated workload
-        min_calls=1,  # Lower threshold to ensure all queries are considered
-        min_avg_time_ms=1.0,
+    query = SafeSqlDriver.param_sql_to_query("SELECT * FROM dta_grid WHERE {} = {}", [Identifier(column), value])
+    # Isolate the hard budget from the soft storage penalty. Do both analyses
+    # before building anything: existing indexes are filtered out by the advisor.
+    grid_advisor.pareto_alpha = 0.0
+    baseline = await grid_advisor.analyze_workload(query_list=[query])
+    assert baseline.error is None and len(baseline.recommendations) == 1
+    rec = baseline.recommendations[0]
+    assert (rec.table, rec.columns, rec.using) == ("dta_grid", (column,), "btree")
+    estimate = rec.estimated_size_bytes
+    assert estimate > 0
+    limited = await grid_advisor.analyze_workload(query_list=[query], max_index_size_mb=1)
+    assert limited.error is None
+    budget = 1024 * 1024
+    assert [r.columns for r in limited.recommendations] == ([(column,)] if estimate <= budget else [])
+
+    # Identical DDL for both measurements; HypoPG state must stay on one connection.
+    template = "CREATE INDEX dta_probe ON dta_grid USING btree ({})"
+    ddl = SafeSqlDriver.param_sql_to_query(template, [Identifier(column)])
+    hypothetical = await SafeSqlDriver.execute_param_query(
+        db_connection,
+        "SELECT hypopg_reset(); SELECT hypopg_relation_size(indexrelid) AS bytes FROM hypopg_create_index({})",
+        [ddl],
     )
-
-    # Check that we got recommendations
-    assert isinstance(session, IndexTuningResult)
-    assert len(session.recommendations) > 0
-
-    # Expected multi-column index patterns
-    expected_patterns = [
-        ("customers", ["region", "city"]),
-        ("products", ["category", "subcategory", "price"]),
-        ("sales", ["sale_date", "status"]),
-        ("sales", ["customer_id", "product_id"]),
-        ("sales", ["payment_method", "status"]),
-    ]
-
-    # Check that our recommendations include at least some multi-column indexes
-    multi_column_indexes_found = 0
-    multi_column_indexes_details = []
-
-    for rec in session.recommendations:
-        if len(rec.columns) >= 2:  # Multi-column index
-            multi_column_indexes_found += 1
-            multi_column_indexes_details.append(f"{rec.table}.{rec.columns}")
-
-            # Check if it matches one of our expected patterns
-            for pattern in expected_patterns:
-                expected_table, expected_columns = pattern
-
-                # Check if recommendation matches at least as a superset of the pattern
-                # (additional columns are ok)
-                if rec.table == expected_table and all(col in rec.columns for col in expected_columns):
-                    logger.debug(f"Found expected multi-column index: {rec.table}.{rec.columns}")
-
-    # Lower threshold requirement - if test environment consistently finds at least 1, that's enough for validation
-    assert multi_column_indexes_found >= 1, f"Found no multi-column indexes. Details: {multi_column_indexes_details}"
-
-    # Print all recommendations for debugging - both single and multi-column
-    logger.debug("\nAll index recommendations:")
-    for rec in session.recommendations:
-        logger.debug(f"{rec.definition} (benefit: {rec.progressive_improvement_multiple:.2f}x, size: {rec.estimated_size_bytes / 1024:.2f} KB)")
-
-    # Print multi-column recommendations separately
-    logger.debug("\nMulti-column index recommendations:")
-    multi_column_recs = [rec for rec in session.recommendations if len(rec.columns) >= 2]
-    for rec in multi_column_recs:
-        logger.debug(f"{rec.definition} (benefit: {rec.progressive_improvement_multiple:.2f}x, size: {rec.estimated_size_bytes / 1024:.2f} KB)")
-
-    # Test performance improvement with recommended indexes
-    if not multi_column_recs:
-        pytest.skip("No multi-column index recommendations found to test performance")
-
-    # Use the multi-column recommendations we found
-    top_recs = multi_column_recs[: min(3, len(multi_column_recs))]  # Up to top 3 or all if fewer
-
-    # Measure baseline performance
-    baseline_times = {}
-    for q in multi_column_queries:
-        query = q["query"]
-        start = time.time()
-        try:
-            await db_connection.execute_query("EXPLAIN ANALYZE " + query, force_readonly=False)
-            baseline_times[query] = time.time() - start
-        except Exception as e:
-            logger.warning(f"Error measuring baseline for query: {e}")
-
-    # Create the recommended indexes
-    created_indexes = []
-    for rec in top_recs:
-        try:
-            index_def = rec.definition.replace("hypopg_", "")
-            await db_connection.execute_query(index_def, force_readonly=False)
-            created_indexes.append(rec.definition.split()[2])  # Get index name for cleanup
-        except Exception as e:
-            logger.warning(f"Error creating index {rec.definition}: {e}")
-
-    # Measure performance with indexes
-    indexed_times = {}
-    for q in multi_column_queries:
-        query = q["query"]
-        if query in baseline_times:  # Only test queries that ran successfully initially
-            start = time.time()
-            try:
-                await db_connection.execute_query("EXPLAIN ANALYZE " + query, force_readonly=False)
-                indexed_times[query] = time.time() - start
-            except Exception as e:
-                logger.warning(f"Error measuring indexed performance: {e}")
-
-    # Clean up created indexes
-    if created_indexes:
-        try:
-            await db_connection.execute_query(
-                "DROP INDEX IF EXISTS " + ", ".join(created_indexes),
-                force_readonly=False,
-            )
-        except Exception as e:
-            logger.warning(f"Error dropping indexes: {e}")
-
-    # Clean up tables
-    await db_connection.execute_query(
-        """
-    DROP TABLE IF EXISTS sales;
-    DROP TABLE IF EXISTS products;
-    DROP TABLE IF EXISTS customers;
-    """,
-        force_readonly=False,
+    assert hypothetical and len(hypothetical) == 1
+    hypopg = hypothetical[0].cells["bytes"]
+    # grid_advisor drops the table and its index even on an assertion failure.
+    await SafeSqlDriver.execute_param_query(db_connection, template, [Identifier(column)])
+    physical = await SafeSqlDriver.execute_param_query(
+        db_connection,
+        """SELECT pg_relation_size('dta_probe'::regclass) AS bytes, avg_width, n_distinct
+           FROM pg_stats WHERE schemaname = current_schema() AND tablename = 'dta_grid' AND attname = {}""",
+        [column],
     )
+    assert physical and len(physical) == 1
+    actual = physical[0].cells["bytes"]
+    assert actual > 0 and hypopg > 0
+    # Characterize accuracy without baking today's errors into assertions.
+    for metric, number in {
+        "avg_width": physical[0].cells["avg_width"],
+        "n_distinct": physical[0].cells["n_distinct"],
+        "advisor_bytes": estimate,
+        "hypopg_bytes": hypopg,
+        "physical_bytes": actual,
+        "advisor_to_physical": estimate / actual,
+        "hypopg_to_physical": hypopg / actual,
+        "recommended_at_1mib": int(bool(limited.recommendations)),
+        "fits_1mib": int(actual <= budget),
+    }.items():
+        record_testsuite_property(f"dta_size_{case}_{metric}", number)
 
-    # Calculate improvement
-    improvements = []
-    for query, baseline in baseline_times.items():
-        if query in indexed_times and baseline > 0:
-            improvement = (baseline - indexed_times[query]) / baseline * 100
-            improvements.append(improvement)
-            logger.debug(f"Query improvement: {improvement:.2f}%")
-
-    # Success if we found at least one multi-column index
-    if multi_column_indexes_found >= 1:
-        logger.info(f"\nFound {multi_column_indexes_found} multi-column indexes")
-
-    # Check if we measured performance improvements
-    if improvements:
-        avg_improvement = sum(improvements) / len(improvements)
-        logger.info(f"\nAverage performance improvement for multi-column indexes: {avg_improvement:.2f}%")
-    else:
-        logger.warning("Could not measure performance improvements for multi-column indexes")
+    # These fixtures are well away from the limit on both sides. Compare the
+    # decision with the real build, not just the advisor's own size estimate.
+    assert estimate == hypopg
+    assert (actual <= budget) == (case != "wide")
+    assert bool(limited.recommendations) == (actual <= budget)
 
 
 @pytest.mark.asyncio
@@ -1092,10 +962,73 @@ async def test_diminishing_returns(db_connection, create_dta):
             logger.warning(f"Error during cleanup: {e}")
 
 
+async def pareto_workload_cost(advisor, queries, indexes):
+    # Direct query lists have equal weights. Measure the whole workload, not
+    # just the query whose predicate matches the leading key.
+    costs = []
+    for query in queries:
+        plan = await advisor.get_explain_plan_with_indexes(query, frozenset(indexes))
+        cost = advisor.extract_cost_from_json_plan(plan)
+        assert math.isfinite(cost) and cost > 0
+        costs.append(cost)
+    return sum(costs) / len(costs)
+
+
+async def measure_pareto_candidates(db_connection, advisor, queries, record):
+    rows = await db_connection.execute_query("SELECT pg_total_relation_size('pareto_test') AS bytes")
+    assert rows and rows[0].cells["bytes"] > 0
+    base_bytes = rows[0].cells["bytes"]
+    baseline = await pareto_workload_cost(advisor, queries, [])
+    record("dta_pareto_base_bytes", base_bytes)
+    record("dta_pareto_base_cost", baseline)
+
+    # Enumerate the fixture's keys independently of the advisor's filters and
+    # size cache. A missing candidate must not lower the expected threshold.
+    columns = ("col1", "col2", "col3", "col4")
+    measurements = {}
+    thresholds = []
+    for width in (1, 2, 3):
+        for keys in combinations(columns, width):
+            index = IndexDefinition("pareto_test", keys)
+            rows = await SafeSqlDriver.execute_param_query(
+                db_connection,
+                "SELECT hypopg_reset(); SELECT hypopg_relation_size(indexrelid) AS bytes FROM hypopg_create_index({})",
+                [index.definition],
+            )
+            assert rows and len(rows) == 1
+            size = rows[0].cells["bytes"]
+            assert 0 < size <= advisor.budget_mb * 1024 * 1024
+            cost = await pareto_workload_cost(advisor, queries, [index])
+            improvement = (baseline - cost) / baseline
+            penalty = math.log1p(size / base_bytes)
+            benefit = math.log(baseline / cost)
+            threshold = benefit / penalty
+            if improvement >= advisor.min_time_improvement:
+                thresholds.append(threshold)
+            measurements[index] = (cost, size)
+            prefix = "dta_pareto_" + "_".join(keys)
+            for metric, value in {
+                "cost": cost,
+                "bytes": size,
+                "relative_improvement": improvement,
+                "log_storage_penalty": penalty,
+                "gain_at_1_5": benefit - 1.5 * penalty,
+                "break_even_alpha": threshold,
+            }.items():
+                record(f"{prefix}_{metric}", value)
+
+    record("dta_pareto_candidate_count", len(measurements))
+    record("dta_pareto_eligible_count", len(thresholds))
+    assert thresholds, "No candidate meets the minimum workload improvement"
+    boundary = max(thresholds)
+    assert math.isfinite(boundary) and boundary > 0
+    record("dta_pareto_break_even_alpha", boundary)
+    return baseline, base_bytes, measurements, boundary
+
+
 @pytest.mark.asyncio
-@retry(max_attempts=3, delay=2)  # Add retry decorator for flaky test
-async def test_pareto_optimization_basic(db_connection, create_dta):
-    """Basic test for Pareto optimal index selection with diminishing returns."""
+async def test_pareto_optimization_basic(db_connection, create_dta, record_testsuite_property):
+    """Check the original alpha and both sides of the first greedy decision."""
     dta = create_dta
 
     try:
@@ -1140,295 +1073,336 @@ async def test_pareto_optimization_basic(db_connection, create_dta):
             "SELECT * FROM pareto_test WHERE col4 = 'text-50'",
         ]
 
-        # Run each query multiple times to ensure statistics are captured
-        for _ in range(3):  # Run more iterations for stability
-            for query in queries:
-                for _ in range(10):  # More repetitions
-                    await db_connection.execute_query(query)
-
-        # Reset HypoPG to ensure clean state
-        await db_connection.execute_query("SELECT hypopg_reset()", force_readonly=False)
-
-        # Try running DTA with clear settings
-        dta.min_time_improvement = 0.01  # Use minimal threshold
-        dta.pareto_alpha = 1.5  # Balanced setting
-
-        # Run with relaxed thresholds
-        session = await dta.analyze_workload(
-            query_list=queries,
-            min_calls=1,
-            min_avg_time_ms=0.01,  # Very low threshold to ensure queries are considered
-        )
-
-        # Just verify that we get some recommendations
-        if len(session.recommendations) == 0:
-            logger.warning("No recommendations produced, but continuing")
-            pytest.skip("No recommendations produced - skipping validation")
-            return
-
-        logger.info(f"Number of recommendations: {len(session.recommendations)}")
-
-        # Verify the recommendations include the columns we expect
-        expected_columns = ["col1", "col2", "col3", "col4"]
-        for rec in session.recommendations:
-            logger.info(f"Recommended index: {rec.definition}")
-            # At least one recommendation should be for a column we expect
-            has_expected_column = any(col in rec.columns for col in expected_columns)
-            assert has_expected_column, f"Recommendation {rec.definition} doesn't include any expected columns"
+        dta.min_time_improvement = 0.01
+        baseline, base_bytes, measurements, boundary = await measure_pareto_candidates(db_connection, dta, queries, record_testsuite_property)
+        # Above the largest eligible break-even alpha, no first step can
+        # improve the objective. Below it, at least one must be selected.
+        for label, alpha in (("original", 1.5), ("low", boundary / 2), ("high", boundary * 2)):
+            dta.pareto_alpha = alpha
+            session = await dta.analyze_workload(query_list=queries, min_calls=1, min_avg_time_ms=0.01)
+            prefix = f"dta_pareto_{label}"
+            record_testsuite_property(f"{prefix}_alpha", alpha)
+            record_testsuite_property(f"{prefix}_error", int(session.error is not None))
+            record_testsuite_property(f"{prefix}_count", len(session.recommendations))
+            assert session.error is None
+            assert len(session.workload) == len(queries)
+            assert bool(session.recommendations) == (alpha < boundary), (label, alpha, boundary)
+            selected = set()
+            for rec in session.recommendations:
+                index = IndexDefinition(rec.table, rec.columns, rec.using)
+                assert index in measurements and index not in selected
+                selected.add(index)
+                cost, size = measurements[index]
+                assert rec.individual_base_cost == pytest.approx(baseline)
+                assert rec.individual_recommendation_cost == pytest.approx(cost)
+                assert rec.estimated_size_bytes == size
+            if selected:
+                total = sum(measurements[index][1] for index in selected)
+                final_cost = await pareto_workload_cost(dta, queries, selected)
+                gain = math.log(baseline / final_cost) - alpha * math.log1p(total / base_bytes)
+                record_testsuite_property(f"{prefix}_bytes", total)
+                record_testsuite_property(f"{prefix}_cost", final_cost)
+                record_testsuite_property(f"{prefix}_gain", gain)
+                assert total <= dta.budget_mb * 1024 * 1024
+                assert gain > 0
 
     finally:
-        # Clean up in finally block
         try:
+            await db_connection.execute_query("SELECT hypopg_reset()")
+        finally:
             await db_connection.execute_query("DROP TABLE IF EXISTS pareto_test", force_readonly=False)
-        except Exception as e:
-            logger.warning(f"Error during cleanup: {e}")
 
 
 @pytest.mark.asyncio
-@pytest.mark.skip(reason="Skipping storage cost tradeoff test for now")
-async def test_storage_cost_tradeoff(db_connection, create_dta):
-    """Test that the DTA correctly balances performance gains against storage costs."""
-    dta = create_dta
+async def test_multi_column_indexes(grid_advisor, db_connection):
+    # Reverse alphabetical order: the equality prefix must precede the sort key.
+    query = "select * from dta_grid where b = 17 order by a limit 5"
+    grid_advisor.pareto_alpha = 0.0
+    result = await grid_advisor.analyze_workload(query_list=[query])
+    assert result.error is None
+    assert [(r.table, r.columns, r.using) for r in result.recommendations] == [("dta_grid", ("b", "a"), "btree")]
+    composite = await grid_cost(grid_advisor, query, ("b", "a"))
+    for alternative in (("a",), ("b",), ("a", "b")):
+        assert composite < await grid_cost(grid_advisor, query, alternative)
 
-    # Create a test table with columns of varying sizes
-    await db_connection.execute_query(
-        """
-    DROP TABLE IF EXISTS wide_table CASCADE;
+    # EXPLAIN ANALYZE uses physical indexes only. Verify actual use, not wall time.
+    await db_connection.execute_query("CREATE INDEX dta_ordered ON dta_grid (b, a)", force_readonly=False)
+    rows = await db_connection.execute_query("EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) " + query, force_readonly=False)
+    assert rows
+    plan = rows[0].cells["QUERY PLAN"][0]["Plan"]
+    assert plan["Actual Rows"] == 5
 
-    CREATE TABLE wide_table (
-        id SERIAL PRIMARY KEY,
-        small_col INTEGER,                    -- Small, fixed size
-        medium_col VARCHAR(100),              -- Medium size
-        large_col VARCHAR(10000),              -- Large size
-        huge_col TEXT,                        -- Potentially very large
+    def uses_ordered_index(node):
+        return node.get("Index Name") == "dta_ordered" or any(uses_ordered_index(child) for child in node.get("Plans", []))
 
-        -- Additional columns to create realistic access patterns
-        user_id INTEGER,
-        created_at TIMESTAMP,
-        status VARCHAR(20)
-    );
-    """,
-        force_readonly=False,
+    assert uses_ordered_index(plan)
+
+
+async def grid_index_bytes(db_connection, keys):
+    rows = await SafeSqlDriver.execute_param_query(
+        db_connection,
+        "SELECT hypopg_reset(); SELECT hypopg_relation_size(indexrelid) AS bytes FROM hypopg_create_index({})",
+        [IndexDefinition("dta_grid", keys).definition],
     )
-
-    # Insert data with different column size profiles
-    await db_connection.execute_query(
-        """
-    INSERT INTO wide_table (
-        small_col, medium_col, large_col, huge_col,
-        user_id, created_at, status
-    )
-    SELECT
-        i % 1000,                            -- Small column with moderate selectivity
-        'medium-' || (i % 500),              -- Medium column with good selectivity
-        'large-' || repeat('x', 500 + (i % 500)),  -- Large column with large size
-        CASE WHEN i % 100 = 0                -- Huge column that's occasionally needed
-            THEN repeat('y', 5000 + (i % 1000))
-            ELSE NULL
-        END,
-        (i % 1000) + 1,                      -- user_id with moderate distribution
-        CURRENT_DATE - ((i % 365) || ' days')::INTERVAL,  -- Even date distribution
-        (ARRAY['active', 'pending', 'completed', 'archived'])[1 + (i % 4)]  -- Status distribution
-    FROM generate_series(1, 20000) i;
-    """,
-        force_readonly=False,
-    )
-
-    # Analyze table for accurate statistics
-    await db_connection.execute_query("ANALYZE wide_table")
-
-    # Create queries that would benefit from indexes with varying size-to-benefit ratios
-    queries = [
-        {
-            "query": """
-            -- Small index, good benefit
-            SELECT * FROM wide_table
-            WHERE small_col = 42
-            ORDER BY created_at DESC LIMIT 100
-            """,
-            "calls": 100,
-        },
-        {
-            "query": """
-            -- Medium index, good benefit
-            SELECT * FROM wide_table
-            WHERE medium_col = 'medium-123'
-            ORDER BY created_at DESC LIMIT 100
-            """,
-            "calls": 80,
-        },
-        {
-            "query": """
-            -- Large index, moderate benefit
-            SELECT * FROM wide_table
-            WHERE large_col LIKE 'large-xx%'
-            ORDER BY created_at DESC LIMIT 100
-            """,
-            "calls": 50,
-        },
-        {
-            "query": """
-            -- Huge index, small benefit (rarely used)
-            SELECT * FROM wide_table
-            WHERE huge_col IS NOT NULL
-            ORDER BY created_at DESC LIMIT 100
-            """,
-            "calls": 20,
-        },
-    ]
-
-    # Execute queries to build statistics
-    for query_info in queries:
-        for _ in range(query_info["calls"]):
-            await db_connection.execute_query(query_info["query"])
-
-    # First test with high storage sensitivity (alpha=5.0)
-    # This should favor small indexes with good benefit/cost ratio
-    dta.pareto_alpha = 5.0  # Very sensitive to storage costs
-
-    session_storage_sensitive = await dta.analyze_workload(query_list=[q["query"] for q in queries], min_calls=1, min_avg_time_ms=1.0)
-
-    # Check that we have recommendations
-    assert isinstance(session_storage_sensitive, IndexTuningResult)
-    assert len(session_storage_sensitive.recommendations) > 0
-
-    # Should prefer smaller indexes with good benefit/cost ratio
-    small_columns_recommended = any("small_col" in rec.columns for rec in session_storage_sensitive.recommendations)
-    huge_columns_recommended = any("huge_col" in rec.columns for rec in session_storage_sensitive.recommendations)
-
-    assert small_columns_recommended, "Small column index not recommended despite good benefit/cost ratio"
-    assert not huge_columns_recommended, "Huge column index recommended despite poor benefit/cost ratio"
-
-    # Now test with low storage sensitivity (alpha=0.5)
-    # This should include more indexes, even larger ones
-    dta.pareto_alpha = 0.5  # Less sensitive to storage costs
-
-    session_performance_focused = await dta.analyze_workload(query_list=[q["query"] for q in queries], min_calls=1, min_avg_time_ms=1.0)
-
-    # Should include more recommendations
-    assert len(session_performance_focused.recommendations) >= len(session_storage_sensitive.recommendations)
-
-    # Calculate the total size of recommendations in each approach
-    def total_recommendation_size(recs):
-        return sum(rec.estimated_size_bytes for rec in recs)
-
-    size_sensitive = total_recommendation_size(session_storage_sensitive.recommendations)
-    size_performance = total_recommendation_size(session_performance_focused.recommendations)
-
-    # Performance-focused approach should use more storage
-    assert size_performance >= size_sensitive, "Performance-focused approach should use more storage for indexes"
-
-    # Clean up
-    await db_connection.execute_query("DROP TABLE IF EXISTS wide_table", force_readonly=False)
+    assert rows and len(rows) == 1 and rows[0].cells["bytes"] > 0
+    return rows[0].cells["bytes"]
 
 
 @pytest.mark.asyncio
-@pytest.mark.skip(reason="Skipping pareto optimal index selection test for now")
-async def test_pareto_optimal_index_selection(db_connection, create_dta):
-    """Test that the DTA correctly implements Pareto optimal index selection."""
-    dta = create_dta
-
-    # Create a test table with characteristics that demonstrate Pareto optimality
+async def test_storage_cost_tradeoff(grid_advisor, db_connection, record_testsuite_property):
+    # Equal selectivity, different widths and frequencies. Measure the second
+    # decision relative to the configuration already containing the narrow key.
     await db_connection.execute_query(
-        """
-    DROP TABLE IF EXISTS pareto_test CASCADE;
-    CREATE TABLE pareto_test (
-        id SERIAL PRIMARY KEY,
-        col1 INTEGER,       -- High improvement, small size
-        col2 VARCHAR(100),  -- Medium improvement, medium size
-        col3 TEXT,          -- Low improvement, large size
-        date_col DATE,
-        value NUMERIC(10,2)
-    );
-    """,
+        """ALTER TABLE dta_grid ADD COLUMN narrow integer GENERATED ALWAYS AS (a * 150 + b) STORED,
+           ADD COLUMN wide varchar(64) GENERATED ALWAYS AS (lpad((a * 150 + b)::text, 64, '0')) STORED;
+           ANALYZE dta_grid""",
         force_readonly=False,
     )
-
-    # Insert test data
-    await db_connection.execute_query(
-        """
-    INSERT INTO pareto_test (col1, col2, col3, date_col, value)
-    SELECT
-        i % 10000,          -- Many distinct values (high cardinality)
-        'val-' || (i % 1000), -- Medium cardinality
-        CASE WHEN i % 100 = 0 THEN repeat('x', 1000) ELSE NULL END, -- Low cardinality, large size
-        CURRENT_DATE - ((i % 730) || ' days')::INTERVAL, -- Dates spanning 2 years
-        (random() * 1000)::numeric(10,2) -- Random values
-    FROM generate_series(1, 50000) i;
-    """,
-        force_readonly=False,
-    )
-
-    # Analyze the table
-    await db_connection.execute_query("ANALYZE pareto_test", force_readonly=False)
-
-    # Create a workload with specific benefit profiles
-    queries = [
-        # Query benefiting most from col1 index (small, high benefit)
-        "SELECT * FROM pareto_test WHERE col1 = 123 ORDER BY date_col",
-        # Query benefiting from col2 index (medium size, medium benefit)
-        "SELECT * FROM pareto_test WHERE col2 = 'val-456' ORDER BY date_col",
-        # Query benefiting from col3 index (large size, low benefit)
-        "SELECT * FROM pareto_test WHERE col3 IS NOT NULL ORDER BY date_col",
-        # Query that would benefit from a date index
-        "SELECT * FROM pareto_test WHERE date_col >= CURRENT_DATE - INTERVAL '30 days'",
-        # Query with a range scan
-        "SELECT * FROM pareto_test WHERE col1 BETWEEN 100 AND 200 ORDER BY date_col",
+    grid_advisor.max_index_width = 1
+    narrow, wide = ("narrow",), ("wide",)
+    workload = [
+        {"query": "select * from dta_grid where narrow = 17", "calls": 8},
+        {"query": "select * from dta_grid where wide = '" + "0" * 62 + "17'", "calls": 1},
     ]
 
-    # Execute each query to build statistics
-    for query in queries:
-        for _ in range(10):  # Run each query multiple times
-            await db_connection.execute_query(query)
+    async def cost(*keys):
+        return sum([q["calls"] * await grid_cost(grid_advisor, q["query"], *keys) for q in workload]) / len(workload)
 
-    # Set pareto parameters
-    dta.pareto_alpha = 2.0  # Balance between performance and storage
-    dta.min_time_improvement = 0.05  # 5% minimum improvement threshold
+    base, small, large, both = await cost(), await cost(narrow), await cost(wide), await cost(narrow, wide)
+    assert both < small < large < base
+    assert min(1 - small / base, 1 - both / small) > grid_advisor.min_time_improvement
+    rows = await db_connection.execute_query("SELECT pg_total_relation_size('dta_grid') AS bytes")
+    assert rows and rows[0].cells["bytes"] > 0
+    storage = rows[0].cells["bytes"]
+    n, w = await grid_index_bytes(db_connection, narrow), await grid_index_bytes(db_connection, wide)
+    assert n < w
+    first = math.log(base / small) / math.log1p(n / storage)
+    second = math.log(small / both) / math.log1p(w / (storage + n))
+    assert 0 < second < first
+    record_testsuite_property("dta_tradeoff_first_alpha", first)
+    record_testsuite_property("dta_tradeoff_second_alpha", second)
+    for alpha, expected in ((second / 2, [(narrow, n), (wide, w)]), ((first + second) / 2, [(narrow, n)])):
+        grid_advisor.pareto_alpha = alpha
+        result = await grid_advisor.analyze_workload(workload=[q.copy() for q in workload])
+        assert result.error is None
+        assert sorted((r.columns, r.estimated_size_bytes) for r in result.recommendations) == expected
 
-    # Run DTA with the workload
-    session = await dta.analyze_workload(query_list=queries, min_calls=1, min_avg_time_ms=1.0)
 
-    # Verify we got recommendations
-    assert isinstance(session, IndexTuningResult)
-    assert len(session.recommendations) > 0
+@pytest.mark.asyncio
+async def test_pareto_optimal_index_selection(grid_advisor, db_connection, record_testsuite_property):
+    # Exhaust the feasible nonempty configurations, not the order of a result set.
+    grid_advisor.max_index_width = 1
+    queries = ["select * from dta_grid where a = 17", "select * from dta_grid where b = 23"]
+    sizes = [await grid_index_bytes(db_connection, (key,)) for key in ("a", "b")]
+    assert sizes[0] == sizes[1] <= 1024**2 < sum(sizes)
+    costs = [await pareto_workload_cost(grid_advisor, queries, [IndexDefinition("dta_grid", (key,))]) for key in ("a", "b")]
+    assert costs[0] != costs[1]
+    baseline = await pareto_workload_cost(grid_advisor, queries, [])
+    assert 1 - max(costs) / baseline > grid_advisor.min_time_improvement
+    rows = await db_connection.execute_query("SELECT pg_total_relation_size('dta_grid') AS bytes")
+    assert rows and rows[0].cells["bytes"] > 0
+    # Even the more expensive plan must clear the soft penalty, so choosing
+    # the winner tests ranking rather than rejection at the eligibility gate.
+    grid_advisor.pareto_alpha = 0.5 * math.log(baseline / max(costs)) / math.log1p(sizes[0] / rows[0].cells["bytes"])
+    record_testsuite_property("dta_selection_cost_a", costs[0])
+    record_testsuite_property("dta_selection_cost_b", costs[1])
+    winner = ("a", "b")[costs.index(min(costs))]
+    result = await grid_advisor.analyze_workload(query_list=queries, max_index_size_mb=1)
+    assert result.error is None
+    assert [(r.columns, r.estimated_size_bytes) for r in result.recommendations] == [((winner,), sizes[0])]
+    assert result.recommendations[0].individual_recommendation_cost == pytest.approx(min(costs))
 
-    # Log recommendations for manual inspection
-    logger.info("Pareto optimal recommendations:")
-    for i, rec in enumerate(session.recommendations):
-        logger.info(
-            f"{i + 1}. {rec.definition} - Size: {rec.estimated_size_bytes / 1024:.1f}KB, Benefit: {rec.progressive_improvement_multiple:.2f}x"
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("copies", [1, 2])
+async def test_repeated_key_deduplication(grid_advisor, db_connection, record_testsuite_property, copies):
+    # Keep the same 200 distinct keys and change only the repetition count.
+    if copies == 2:
+        await db_connection.execute_query("INSERT INTO dta_grid SELECT * FROM dta_grid; ANALYZE dta_grid", force_readonly=False)
+    estimate = await grid_index_bytes(db_connection, ("a",))
+    grid_advisor.pareto_alpha = 0.0
+    query = "select * from dta_grid where a = 17"
+    unrestricted = await grid_advisor.analyze_workload(query_list=[query])
+    assert unrestricted.error is None
+    assert [(r.columns, r.estimated_size_bytes) for r in unrestricted.recommendations] == [(("a",), estimate)]
+    limited = await grid_advisor.analyze_workload(query_list=[query], max_index_size_mb=1)
+    assert limited.error is None
+    budget = 1024**2
+    assert [r.columns for r in limited.recommendations] == ([("a",)] if estimate <= budget else [])
+    await db_connection.execute_query(
+        """CREATE INDEX dta_compact ON dta_grid (a) WITH (deduplicate_items = on);
+           CREATE INDEX dta_plain ON dta_grid (a) WITH (deduplicate_items = off)""",
+        force_readonly=False,
+    )
+    rows = await db_connection.execute_query(
+        """SELECT pg_relation_size('dta_compact') AS compact, pg_relation_size('dta_plain') AS plain,
+                  count(*) AS total, count(DISTINCT a) AS cardinality FROM dta_grid"""
+    )
+    assert rows and len(rows) == 1
+    data = rows[0].cells
+    assert (data["total"], data["cardinality"]) == (copies * 30000, 200)
+    compact = data["compact"]
+    assert 0 < compact < data["plain"]
+    # Characterize both directions without making today's estimation error a requirement.
+    for metric, value in {
+        "compact_bytes": compact,
+        "plain_bytes": data["plain"],
+        "estimate_bytes": estimate,
+        "false_rejection": int(compact <= budget < estimate),
+        "overrun": int(estimate <= budget < compact),
+    }.items():
+        record_testsuite_property(f"dta_dedup_{copies * 30000}_{metric}", value)
+    assert not (estimate <= budget < compact)
+
+
+# Expressions are fixed fixture SQL. k = 1 is present even in the skewed tail.
+# Keep 200 keys across scales and vary cardinality at a fixed 60k rows.
+STORAGE_CASES = [
+    ("int_10k", 10000, 200, "k AS a"),
+    ("int_30k", 30000, 200, "k AS a"),
+    ("int_60k", 60000, 200, "k AS a"),
+    ("int_100k", 100000, 200, "k AS a"),
+    ("int_few", 60000, 8, "k AS a"),
+    ("int_medium", 60000, 3000, "k AS a"),
+    ("int_near_unique", 60000, 50000, "k AS a"),
+    ("int_unique", 60000, 60000, "k AS a"),
+    ("bigint", 60000, 200, "k::bigint AS a"),
+    ("date", 60000, 200, "DATE '2020-01-01' + k AS a"),
+    ("fixed", 60000, 200, "lpad(k::text, 64, '0')::varchar(64) AS a"),
+    ("varchar", 60000, 200, "(k::text || repeat('x', k % 60))::varchar(64) AS a"),
+    ("skew", 60000, 200, "CASE WHEN i < 48000 THEN 0 ELSE k END AS a"),
+    ("pair_repeat", 60000, 200, "k % 20 AS a, k / 20 AS b"),
+    ("pair_unique", 60000, 60000, "k % 20 AS a, k / 20 AS b"),
+]
+
+
+async def measure_storage_decisions(advisor, workload, candidate, baseline, indexed, storage, physical, fallback, record):
+    # Isolate this key, not a competing prefix. A planner rejection is not a
+    # budget miss. Hold planner benefit fixed when varying only storage.
+    estimate = candidate.estimated_size_bytes
+    eligible = (baseline - indexed) / baseline >= advisor.min_time_improvement
+    benefit = math.log(baseline / indexed)
+    estimated_alpha = benefit / math.log1p(estimate / storage)
+    physical_alpha = benefit / math.log1p(physical / storage)
+    record("eligible", int(eligible))
+    record("estimated_alpha", estimated_alpha)
+    record("fallback_alpha", benefit / math.log1p(fallback / storage))
+    record("physical_alpha", physical_alpha)
+
+    async def selected(mib, alpha):
+        advisor.budget_mb = mib
+        advisor.pareto_alpha = alpha
+        chosen, cost = await advisor._enumerate_greedy(workload, set(), baseline, {candidate})
+        assert cost == pytest.approx(indexed if chosen else baseline)
+        return bool(chosen)
+
+    assert await selected(-1, 0.0) == eligible
+    # The public budget is integer MiB; bracket the real size where possible.
+    # Sub-MiB indexes have no positive integer budget below their size.
+    unit = 1024**2
+    ceiling = math.ceil(physical / unit)
+    for mib in sorted({1, max(1, ceiling - 1), ceiling, ceiling + 1}):
+        accepted = await selected(mib, 0.0)
+        budget = mib * unit
+        record(f"accepted_{mib}mib", int(accepted))
+        record(f"false_rejection_{mib}mib", int(eligible and not accepted and physical <= budget))
+        record(f"overrun_{mib}mib", int(accepted and physical > budget))
+        record(f"fallback_model_accepted_{mib}mib", int(eligible and fallback <= budget))
+        assert accepted == (eligible and estimate <= budget)
+
+    if eligible and not math.isclose(estimated_alpha, physical_alpha):
+        midpoint = (estimated_alpha + physical_alpha) / 2
+        accepted = await selected(-1, midpoint)
+        assert accepted == (midpoint < estimated_alpha)
+        record("midpoint_selected", int(accepted))
+        record("midpoint_physical_model", int(midpoint < physical_alpha))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("case", "rows", "distinct", "projection"), STORAGE_CASES, ids=[c[0] for c in STORAGE_CASES])
+async def test_storage_estimator_profile(create_dta, db_connection, record_testsuite_property, monkeypatch, case, rows, distinct, projection):
+    """Characterize both error directions without requiring a particular estimation error."""
+    keys = ("a", "b") if case.startswith("pair_") else ("a",)
+    columns = ", ".join(keys)
+    predicate = {"varchar": "a = '1x'", "fixed": "a = '" + "0" * 63 + "1'", "date": "a = DATE '2020-01-02'"}.get(case, "a = 1")
+    if len(keys) == 2:
+        predicate += " AND b = 0"
+    query = f"SELECT * FROM dta_grid WHERE {predicate}"
+    stmt = parse_sql(query)[0].stmt
+    assert isinstance(stmt, SelectStmt)
+    workload = [(query, stmt, 1.0)]
+
+    def record(metric, value):
+        assert math.isfinite(value)
+        record_testsuite_property(f"dta_profile_{case}_{metric}", value)
+
+    await db_connection.execute_query(
+        f"""CREATE TABLE dta_grid AS SELECT {projection}, repeat('x', 96) AS payload
+            FROM (SELECT i, i % {distinct} AS k FROM generate_series(0, {rows - 1}) AS g(i)) AS source_rows""",
+        force_readonly=False,
+    )
+    try:
+        await db_connection.execute_query("ANALYZE dta_grid", force_readonly=False)
+        stats = await db_connection.execute_query(
+            f"""SELECT count(*) AS total, count(DISTINCT ({columns})) AS cardinality,
+                       count(*) FILTER (WHERE {predicate}) AS matches,
+                       pg_total_relation_size('dta_grid') AS storage FROM dta_grid"""
         )
+        assert stats and len(stats) == 1
+        data = stats[0].cells
+        assert (data["total"], data["cardinality"]) == (rows, distinct)
+        expected_matches = 60 if case == "skew" else (rows - 2) // distinct + 1
+        assert data["matches"] == expected_matches and data["storage"] > 0
+        for metric, value in data.items():
+            record(metric, value)
 
-    # Verify the recommendations follow Pareto principles
-    # 1. col1 (high benefit, small size) should be recommended
-    assert any("col1" in rec.columns for rec in session.recommendations), "col1 should be recommended (high benefit/size ratio)"
+        advisor = create_dta
+        advisor.max_runtime_seconds = 0
+        candidates = await advisor.generate_candidates(workload, set())
+        (candidate,) = [c for c in candidates if c.columns == keys]
+        hypopg = await grid_index_bytes(db_connection, keys)
+        assert candidate.estimated_size_bytes == hypopg
+        # Run the same workload through a fresh restricted advisor. Withhold
+        # the sizing rows only after SQL validation and execution.
+        restricted = SafeSqlDriver(db_connection)
+        execute = restricted.execute_query
+        withheld = False
 
-    # 2. The large, low-benefit index should not be recommended or be low priority
-    col3_recommendations = [rec for rec in session.recommendations if "col3" in rec.columns]
-    if col3_recommendations:
-        # If present, it should be lower priority (later in the list)
-        col3_position = min(i for i, rec in enumerate(session.recommendations) if "col3" in rec.columns)
-        col1_position = min(i for i, rec in enumerate(session.recommendations) if "col1" in rec.columns)
-        assert col3_position > col1_position, "col3 (low benefit/size ratio) should be lower priority than col1"
+        async def without_sizes(sql, *args, **kwargs):
+            nonlocal withheld
+            result = await execute(sql, *args, **kwargs)
+            if "hypopg_relation_size" in sql:
+                withheld = True
+                return []
+            return result
 
-    # 3. Run again with different alpha values to show how preferences change
-    # With high alpha (storage sensitive)
-    dta.pareto_alpha = 5.0
-    session_storage_sensitive = await dta.analyze_workload(query_list=queries, min_calls=1, min_avg_time_ms=1.0)
+        monkeypatch.setattr(restricted, "execute_query", without_sizes)
+        fallback_candidates = await DatabaseTuningAdvisor(sql_driver=restricted).generate_candidates(workload, set())
+        (fallback,) = [c.estimated_size_bytes for c in fallback_candidates if c.columns == keys]
+        assert withheld and fallback > 0
+        baseline = await grid_cost(advisor, query)
+        indexed = await grid_cost(advisor, query, keys)
+        record("baseline_cost", baseline)
+        record("indexed_cost", indexed)
 
-    # With low alpha (performance sensitive)
-    dta.pareto_alpha = 0.5
-    session_performance_sensitive = await dta.analyze_workload(query_list=queries, min_calls=1, min_avg_time_ms=1.0)
-
-    # Calculate total size of recommendations for each approach
-    storage_size = sum(rec.estimated_size_bytes for rec in session_storage_sensitive.recommendations)
-    performance_size = sum(rec.estimated_size_bytes for rec in session_performance_sensitive.recommendations)
-
-    # Storage-sensitive should use less space
-    logger.info(f"Storage-sensitive total size: {storage_size / 1024:.1f}KB")
-    logger.info(f"Performance-sensitive total size: {performance_size / 1024:.1f}KB")
-
-    assert storage_size <= performance_size, "Storage-sensitive recommendations should use less space"
-
-    # Clean up
-    await db_connection.execute_query("DROP TABLE IF EXISTS pareto_test", force_readonly=False)
+        # Drop both indexes before scoring so no physical index contaminates
+        # relation size, candidate detection or the advisor's hypothetical plans.
+        await db_connection.execute_query(
+            f"""CREATE INDEX dta_compact ON dta_grid ({columns}) WITH (deduplicate_items = on);
+                CREATE INDEX dta_plain ON dta_grid ({columns}) WITH (deduplicate_items = off)""",
+            force_readonly=False,
+        )
+        sizes = await db_connection.execute_query("SELECT pg_relation_size('dta_compact') AS compact, pg_relation_size('dta_plain') AS plain")
+        assert sizes and len(sizes) == 1
+        await db_connection.execute_query("DROP INDEX dta_compact, dta_plain", force_readonly=False)
+        compact, plain = sizes[0].cells["compact"], sizes[0].cells["plain"]
+        assert compact > 0 and plain > 0
+        record("compact_bytes", compact)
+        record("plain_bytes", plain)
+        for name, estimate in (("hypopg", hypopg), ("fallback", fallback)):
+            record(f"{name}_bytes", estimate)
+            record(f"{name}_compact_ratio", estimate / compact)
+            record(f"{name}_plain_ratio", estimate / plain)
+        await measure_storage_decisions(advisor, workload, candidate, baseline, indexed, data["storage"], compact, fallback, record)
+    finally:
+        await db_connection.execute_query("DROP TABLE dta_grid", force_readonly=False)
