@@ -6,6 +6,8 @@ from functools import wraps
 
 import pytest
 import pytest_asyncio
+from pglast import parse_sql
+from pglast.ast import SelectStmt
 from psycopg.sql import Identifier
 from utils import skip_or_fail
 
@@ -577,6 +579,29 @@ async def grid_cost(advisor, query, *keys):
 
 
 @pytest.mark.asyncio
+async def test_grid_restricted_btree_fallback(grid_advisor, db_connection, monkeypatch):
+    # Keep the wide column eligible for candidate generation (unbounded long text is excluded).
+    await db_connection.execute_query("ALTER TABLE dta_grid ALTER COLUMN payload TYPE varchar(96)", force_readonly=False)
+    await db_connection.execute_query("ANALYZE dta_grid", force_readonly=False)
+    # Withhold only the hypothetical sizes; all SQL still runs in restricted mode.
+    restricted = SafeSqlDriver(db_connection)
+    execute = restricted.execute_query
+
+    async def without_sizes(query, *args, **kwargs):
+        rows = await execute(query, *args, **kwargs)
+        return [] if "hypopg_relation_size" in query else rows
+
+    monkeypatch.setattr(restricted, "execute_query", without_sizes)
+    advisor = DatabaseTuningAdvisor(sql_driver=restricted)
+    query = "select * from dta_grid where a = 17 and payload = 'x'"
+    stmt = parse_sql(query)[0].stmt
+    assert isinstance(stmt, SelectStmt)
+    candidates = await advisor.generate_candidates([(query, stmt, 1.0)], set())
+    sizes = {c.columns: c.estimated_size_bytes for c in candidates}
+    assert 0 < sizes[("a",)] < 1024 * 1024 < sizes[("a", "payload")]
+
+
+@pytest.mark.asyncio
 async def test_grid_composite_beats_single_columns(grid_advisor):
     query = "select * from dta_grid where a = 17 and b = 23"
     result = await grid_advisor.analyze_workload(query_list=[query])
@@ -717,6 +742,12 @@ async def test_physical_index_size_and_budget(grid_advisor, db_connection, recor
         "fits_1mib": int(actual <= budget),
     }.items():
         record_testsuite_property(f"dta_size_{case}_{metric}", number)
+
+    # These fixtures are well away from the limit on both sides. Compare the
+    # decision with the real build, not just the advisor's own size estimate.
+    assert estimate == hypopg
+    assert (actual <= budget) == (case != "wide")
+    assert bool(limited.recommendations) == (actual <= budget)
 
 
 @pytest.mark.asyncio

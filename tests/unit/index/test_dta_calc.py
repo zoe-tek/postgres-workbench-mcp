@@ -19,6 +19,7 @@ from postgres_mcp.index.dta_calc import ColumnCollector
 from postgres_mcp.index.dta_calc import ConditionColumnCollector
 from postgres_mcp.index.dta_calc import DatabaseTuningAdvisor
 from postgres_mcp.index.dta_calc import IndexRecommendation
+from postgres_mcp.sql import SafeSqlDriver
 
 logger = getLogger(__name__)
 
@@ -136,8 +137,8 @@ async def test_generate_candidates(async_sql_driver, create_dta):
                 }
             )
         ],
-        # hypopg_create_index + hypopg_list_indexes (one checkout; last statement)
-        [MockCell({"index_name": "crystaldba_idx_users_name_1", "index_size": 81920})],
+        # Size the OID returned by hypopg_create_index on the same checkout.
+        [MockCell({"candidate_id": 0, "index_size": 81920})],
         # hypopg_reset
         [],
     ]
@@ -164,6 +165,31 @@ async def test_generate_candidates(async_sql_driver, create_dta):
 
     assert any(c.table == "users" and c.columns == ("name",) for c in candidates)
     assert candidates[0].estimated_size_bytes == 10 * 8192
+
+
+@pytest.mark.asyncio
+async def test_measured_wide_index_budget_is_scoped_to_one_analysis(create_dta, async_sql_driver, monkeypatch):
+    # Stage 2D: 146 bytes from the old formula, 2,891,776 bytes physically.
+    create_dta.pareto_alpha = 0.0
+    monkeypatch.setattr(create_dta, "_run_prechecks", AsyncMock(return_value=None))
+    monkeypatch.setattr(create_dta, "_get_existing_indexes", AsyncMock(return_value=[]))
+    monkeypatch.setattr(create_dta, "_filter_long_text_columns", AsyncMock(side_effect=lambda candidates: candidates))
+    monkeypatch.setattr(create_dta, "_get_table_size", AsyncMock(return_value=10_000_000))
+
+    async def plan(query, indexes, *args):
+        return {"Plan": {"Total Cost": 10 if indexes else 100}}
+
+    planner = AsyncMock(side_effect=plan)
+    monkeypatch.setattr("postgres_mcp.index.index_opt_base.ExplainPlanTool.generate_explain_plan_with_hypothetical_indexes", planner)
+    query = ["select * from items where wide_key = '17'"]
+    for limit, size, expected in [(1, 3350528, []), (-1, 3350528, [3350528]), (1, 696320, [696320])]:
+        async_sql_driver.execute_query.side_effect = [[MockCell({"candidate_id": 0, "index_size": size})], [], []]
+        session = await create_dta.analyze_workload(query_list=query, max_index_size_mb=limit)
+        assert session.error is None
+        assert session.budget_mb == (limit if limit > 0 else 10)
+        assert [rec.estimated_size_bytes for rec in session.recommendations] == expected
+        assert planner.await_count == (2 if expected else 1)  # Over budget: baseline only.
+        planner.reset_mock()
 
 
 @pytest.mark.asyncio
@@ -228,7 +254,7 @@ async def test_analyze_workload(async_sql_driver, create_dta):
                 ),
             ]
         elif "pg_stats" in query:
-            return [MockCell({"total_width": 10, "total_distinct": 100})]  # For index size estimation
+            return [MockCell({"total_width": 10, "row_count": 100, "block_size": 8192})]
         elif "pg_extension" in query:
             return [MockCell({"exists": 1})]
         elif "hypopg_disable_index" in query:
@@ -236,7 +262,7 @@ async def test_analyze_workload(async_sql_driver, create_dta):
         elif "hypopg_enable_index" in query:
             return None
         elif "pg_total_relation_size" in query:
-            return [MockCell({"rel_size": 100000})]
+            return [MockCell({"rel_size": 32 * 8192})]  # Two index pages fit the simulated 20% speedup.
         elif "pg_stat_user_tables" in query:
             return [MockCell({"last_analyze": "2023-01-01"})]
         return None  # Default response for unrecognized queries
@@ -361,35 +387,58 @@ async def test_index_exists(create_dta):
 
 
 @pytest.mark.asyncio
-async def test_ndistinct_handling(create_dta):
-    """Test handling of ndistinct values in row estimation calculations."""
-    dta = create_dta
-
-    # Test cases with different ndistinct values
-    test_cases = [
-        {
-            "stats": {
-                "total_width": 10.0,
-                "total_distinct": 5,
-            },  # Positive ndistinct
-            "expected": 180,  # 18.0 * 5.0 * 2.0
-        },
-        {
-            "stats": {
-                "total_width": 10.0,
-                "total_distinct": -0.5,
-            },  # Negative ndistinct
-            "expected": 36,  # 18.0 * 1.0 * 2.0
-        },
-        {
-            "stats": {"total_width": 10.0, "total_distinct": 0},  # Zero ndistinct
-            "expected": 36,  # 18.0 * 1.0 * 2.0
-        },
+async def test_candidate_sizes_follow_ordered_keys_not_result_order(create_dta, async_sql_driver):
+    create_dta.sql_driver = SafeSqlDriver(async_sql_driver)
+    candidates = [IndexRecommendation("items", keys) for keys in [("a", "b"), ("b", "a")]]
+    async_sql_driver.execute_query.side_effect = [
+        [MockCell({"candidate_id": 1, "index_size": 32768}), MockCell({"candidate_id": 0, "index_size": 16384})],
+        [],
     ]
+    await create_dta._size_candidates(candidates)
+    query = async_sql_driver.execute_query.await_args_list[0].args[0]
+    assert all(call.kwargs["force_readonly"] for call in async_sql_driver.execute_query.await_args_list)
+    assert "hypopg_relation_size(indexrelid)" in query and "hypopg_create_index(ddl)" in query
+    assert [c.estimated_size_bytes for c in candidates] == [16384, 32768]
+    assert await create_dta._estimate_index_size("items", ["b", "a"]) == 32768
+    assert async_sql_driver.execute_query.await_count == 2
 
-    for case in test_cases:
-        result = dta._estimate_index_size_internal(stats=case["stats"])
-        assert result == case["expected"], f"Failed for n_distinct={case['stats']['total_distinct']}. Expected: {case['expected']}, Got: {result}"
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sizes", [[], [0], [-1], [None], [True], ["8192"], [8192, 16384]])
+async def test_unusable_hypopg_size_uses_row_based_fallback(create_dta, async_sql_driver, sizes):
+    create_dta.sql_driver = SafeSqlDriver(async_sql_driver)
+    candidate = IndexRecommendation("items", ("wide",))
+    async_sql_driver.execute_query.side_effect = [
+        [MockCell({"candidate_id": 0, "index_size": size}) for size in sizes],
+        [],
+        [MockCell({"total_width": 65, "row_count": 30000, "block_size": 8192})],
+    ]
+    await create_dta._size_candidates([candidate])
+    query = async_sql_driver.execute_query.await_args.args[0]
+    assert async_sql_driver.execute_query.await_args.kwargs["force_readonly"]
+    assert "reltuples" in query and "n_distinct" not in query
+    assert candidate.estimated_size_bytes > 1024 * 1024
+    assert await create_dta._estimate_index_size("items", ["wide"]) == candidate.estimated_size_bytes
+    assert async_sql_driver.execute_query.await_count == 3
+
+
+@pytest.mark.asyncio
+async def test_missing_stats_never_make_an_index_free(create_dta):
+    with pytest.raises(ValueError, match="missing column statistics"):
+        await create_dta._estimate_index_size("items", ["a", "b"])
+
+
+@pytest.mark.asyncio
+async def test_btree_fallback_scales_with_rows_and_width(create_dta):
+    def estimate(rows, width, block=8192):
+        return create_dta._estimate_index_size_internal({"row_count": rows, "total_width": width, "block_size": block})
+
+    assert estimate(0, 4) == 2 * 8192
+    assert estimate(0, 4, 4096) == 2 * 4096
+    assert estimate(3000, 4) < estimate(30000, 4) < 1024 * 1024 < estimate(30000, 65)
+    assert estimate(30000, 4) == estimate(30000, 8) < estimate(30000, 9)
+    with pytest.raises(ValueError):
+        estimate(-1, 4)
 
 
 @pytest.mark.asyncio
@@ -549,35 +598,13 @@ async def test_basic_workload_analysis(async_sql_driver):
                 }
             ),
         ],
-        # hypopg_create_index + hypopg_list_indexes (one checkout; last statement)
+        # Input order is orders, users; results need not be ordered.
         [
-            MockCell({"index_name": "crystaldba_idx_users_name_1", "index_size": 8000}),
-            MockCell(
-                {
-                    "index_name": "crystaldba_idx_orders_user_id_1",
-                    "index_size": 4000,
-                }
-            ),
+            MockCell({"candidate_id": 1, "index_size": 32768}),
+            MockCell({"candidate_id": 0, "index_size": 16384}),
         ],
         # hypopg_reset
         [],
-        # EXPLAIN without indexes
-        [MockCell({"QUERY PLAN": [{"Plan": {"Total Cost": 100.0}}]})],  # users.name
-        [MockCell({"QUERY PLAN": [{"Plan": {"Total Cost": 150.0}}]})],  # orders.user_id
-        [MockCell({"rel_size": 10000})],  # users table size
-        [MockCell({"rel_size": 10000})],  # orders table size
-        # pg_stats for size (users.name, orders.user_id)
-        [MockCell({"total_width": 10, "total_distinct": 100})],
-        # EXPLAIN with users.name index
-        [MockCell({"QUERY PLAN": [{"Plan": {"Total Cost": 50.0}}]})],  # users.name
-        [MockCell({"QUERY PLAN": [{"Plan": {"Total Cost": 150.0}}]})],  # orders.user_id
-        [MockCell({"total_width": 8, "total_distinct": 50})],
-        # EXPLAIN without orders.user_id index
-        [MockCell({"QUERY PLAN": [{"Plan": {"Total Cost": 100.0}}]})],  # users.name
-        [MockCell({"QUERY PLAN": [{"Plan": {"Total Cost": 75.0}}]})],  # orders.user_id
-        # EXPLAIN with users.name and orders.user_id indexes
-        [MockCell({"QUERY PLAN": [{"Plan": {"Total Cost": 50.0}}]})],  # users.name
-        [MockCell({"QUERY PLAN": [{"Plan": {"Total Cost": 75.0}}]})],  # orders.user_id
         # hypopg_reset (final cleanup)
         [],
     ]
@@ -586,6 +613,13 @@ async def test_basic_workload_analysis(async_sql_driver):
 
     async def mock_execute_query(query, *args, **kwargs):
         global responses_index
+        if "EXPLAIN" in query:
+            users = "from users" in query.lower()
+            index = "crystaldba_idx_users_name_1" if users else "crystaldba_idx_orders_user_id_1"
+            baseline = 100.0 if users else 150.0
+            return [MockCell({"QUERY PLAN": [{"Plan": {"Total Cost": baseline / 2 if index in query else baseline}}]})]
+        if "pg_total_relation_size" in query:
+            return [MockCell({"rel_size": 32 * 8192})]
         responses_index += 1
         logger.info(
             f"Query: {query}\n    Response: {
@@ -602,6 +636,7 @@ async def test_basic_workload_analysis(async_sql_driver):
     assert len(session.recommendations) > 0
     assert any(r.table == "users" and "name" in r.columns for r in session.recommendations)
     assert any(r.table == "orders" and "user_id" in r.columns for r in session.recommendations)
+    assert {r.table: r.estimated_size_bytes for r in session.recommendations} == {"orders": 16384, "users": 32768}
 
 
 @pytest.mark.asyncio
@@ -1289,6 +1324,8 @@ async def test_generate_candidates_puts_filter_columns_before_sort_columns(async
                 )
                 for col in ("a", "b")
             ]
+        if "hypopg_relation_size" in query:
+            return [MockCell({"candidate_id": i, "index_size": 16384}) for i in range(3)]
         return []
 
     async_sql_driver.execute_query = AsyncMock(side_effect=mock_execute_query)
