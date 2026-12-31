@@ -2,7 +2,7 @@
 
 An independent fork of [Crystal DBA’s Postgres MCP Pro](https://github.com/crystaldba/postgres-mcp).
 
-**0.5.0rc1 is a release candidate for evaluation.** Install the shared wheel with Python 3.12 or later using `uv tool install ./postgres_workbench_mcp-0.5.0rc1-py3-none-any.whl`. The registry commands and Kubernetes image reference below apply only after publication. Start with stdio, a disposable database and a dedicated read-only role. For shared HTTP deployments, configure [authentication](#http-authentication) and TLS.
+**0.5.0rc2 is a release candidate for evaluation.** See the [release notes](CHANGELOG.md) for changes and rollback guidance. Start with stdio, a disposable database and a dedicated read-only role. For shared HTTP deployments, configure [authentication](#http-authentication) and TLS.
 
 <div align="center">
 
@@ -29,7 +29,7 @@ Postgres Workbench MCP does much more than wrap a database connection.
 Features include:
 
 - **🔍 Database Health** - analyze index health, connection utilization, buffer cache, vacuum health, sequence limits, replication lag, and more.
-- **⚡ Index Tuning** - explore thousands of possible indexes to find the best solution for your workload, using industrial-strength algorithms.
+- **⚡ Index Tuning** - compare hypothetical indexes using PostgreSQL planner costs and estimated storage.
 - **📈 Query Plans** - validate and optimize performance by reviewing EXPLAIN plans and simulating the impact of hypothetical indexes.
 - **🧠 Schema Intelligence** - context-aware SQL generation based on detailed understanding of the database schema.
 - **🛡️ Safe SQL Execution** - configurable access control, including support for read-only mode and safe SQL parsing, making it usable for both development and production.
@@ -43,15 +43,22 @@ For additional background on the original project, see [Crystal DBA’s launch p
 
 ### Installation
 
-Use a PostgreSQL 15–19 database and a dedicated role with read access to the schemas you intend to expose. The examples below target version 0.5.0rc1. Docker images are available for Linux amd64 and arm64 after publication.
+Use PostgreSQL 15–19 and a dedicated role with read access to the schemas you intend to expose. To evaluate a shared RC2 wheel before publication, verify its SHA-256 against the supplied checksum and install it with Python 3.12 or later:
+
+```bash
+uv tool install ./postgres_workbench_mcp-0.5.0rc2-py3-none-any.whl
+postgres-workbench-mcp --help
+```
+
+The registry commands and Kubernetes example below require publication of the corresponding package or image. The Docker image targets Linux amd64 and arm64.
 
 #### Docker
 
 Pull the versioned image. For an MCP client using stdio, pass `DATABASE_URI` from the environment and keep stdin open with `-i`.
 
 ```bash
-docker pull ghcr.io/zoe-tek/postgres-workbench-mcp:0.5.0rc1
-docker run --rm -i -e DATABASE_URI ghcr.io/zoe-tek/postgres-workbench-mcp:0.5.0rc1
+docker pull ghcr.io/zoe-tek/postgres-workbench-mcp:0.5.0rc2
+docker run --rm -i -e DATABASE_URI ghcr.io/zoe-tek/postgres-workbench-mcp:0.5.0rc2
 ```
 
 #### Python
@@ -59,9 +66,9 @@ docker run --rm -i -e DATABASE_URI ghcr.io/zoe-tek/postgres-workbench-mcp:0.5.0r
 With Python 3.12 or later, install the package into an isolated tool environment using either command:
 
 ```bash
-uv tool install 'postgres-workbench-mcp==0.5.0rc1'
+uv tool install 'postgres-workbench-mcp==0.5.0rc2'
 # Or, with pipx:
-pipx install 'postgres-workbench-mcp==0.5.0rc1'
+pipx install 'postgres-workbench-mcp==0.5.0rc2'
 ```
 
 Both `postgres-workbench-mcp` and `postgres-mcp` start the server. Run `postgres-workbench-mcp --help` to verify the installation.
@@ -118,7 +125,7 @@ You will now edit the `mcpServers` section of the configuration file.
         "--rm",
         "-e",
         "DATABASE_URI",
-        "ghcr.io/zoe-tek/postgres-workbench-mcp:0.5.0rc1",
+        "ghcr.io/zoe-tek/postgres-workbench-mcp:0.5.0rc2",
         "--access-mode=restricted"
       ],
       "env": {
@@ -143,7 +150,7 @@ The Postgres Workbench MCP Docker image will automatically remap the hostname `l
       "command": "uvx",
       "args": [
         "--from",
-        "postgres-workbench-mcp==0.5.0rc1",
+        "postgres-workbench-mcp==0.5.0rc2",
         "postgres-workbench-mcp",
         "--access-mode=restricted"
       ],
@@ -223,7 +230,7 @@ For example, with Docker run:
 ```bash
 docker run -p 127.0.0.1:8000:8000 \
   -e DATABASE_URI=postgresql://username:password@localhost:5432/dbname \
-  ghcr.io/zoe-tek/postgres-workbench-mcp:0.5.0rc1 --access-mode=restricted --transport=sse
+  ghcr.io/zoe-tek/postgres-workbench-mcp:0.5.0rc2 --access-mode=restricted --transport=sse
 ```
 
 The image's entrypoint adds `--sse-host=0.0.0.0` for the SSE transport, so the server listens on all interfaces inside the container and can be reached through the published port.
@@ -342,7 +349,7 @@ For example, in Docker Compose, where another container connects to the server a
 ```yaml
 services:
   postgres-mcp-server:
-    image: ghcr.io/zoe-tek/postgres-workbench-mcp:0.5.0rc1
+    image: ghcr.io/zoe-tek/postgres-workbench-mcp:0.5.0rc2
     environment:
       DATABASE_URI: postgresql://username:password@db:5432/dbname
     command: ["--access-mode=restricted", "--transport=sse", "--allowed-hosts=postgres-mcp-server"]
@@ -428,8 +435,8 @@ Postgres Workbench MCP Tools:
 | `execute_sql` | Executes SQL statements on the database, with read-only limitations when connected in restricted mode. |
 | `explain_query` | Gets the execution plan for a SQL query describing how PostgreSQL will process it and exposing the query planner's cost model. Can be invoked with hypothetical indexes to simulate the behavior after adding indexes. |
 | `get_top_queries` | Reports the slowest SQL queries based on total execution time using `pg_stat_statements` data. |
-| `analyze_workload_indexes` | Analyzes the database workload to identify resource-intensive queries, then recommends optimal indexes for them. |
-| `analyze_query_indexes` | Analyzes a list of specific SQL queries (up to 10) and recommends optimal indexes for them. |
+| `analyze_workload_indexes` | Identifies resource-intensive queries in the database workload and recommends indexes for them. |
+| `analyze_query_indexes` | Analyzes up to 10 supplied SQL queries and recommends indexes for them. |
 | `analyze_db_health` | Performs comprehensive health checks including: buffer cache hit rates, connection health, constraint validation, index health (duplicate/unused/invalid), sequence limits, and vacuum health. |
 
 
@@ -516,19 +523,17 @@ Generating suggested indexes in Postgres Workbench MCP proceeds in several stage
 
     Sophisticated index tuning systems use "workload compression" to produce a representative subset of queries that reflects the characteristics of the workload as a whole, reducing the problem for downstream algorithms.
     Postgres Workbench MCP performs a limited form of workload compression by normalizing queries so that those generated from the same template appear as one.
-    It weights each query equally, a simplification that works when the benefits to indexing are large.
+    For recorded workloads, the advisor weights queries by call count multiplied by average execution time. Queries supplied without those statistics receive equal weight.
 
 2. *Generate candidate indexes*
     Once we have a list of SQL queries that we want to improve through indexing, we generate a list of indexes that we might want to add.
     To do this, we parse the SQL and identify any columns used in filters, joins, grouping, or sorting.
 
     To generate all possible indexes we need to consider combinations of these columns, because Postgres supports [multicolumn indexes](https://www.postgresql.org/docs/current/indexes-multicolumn.html).
-    In the present implementation, we include only one permutation of each possible multicolumn index, which is selected at random.
-    We make this simplification to reduce the search space because permutations often have equivalent performance.
-    However, we hope to improve in this area.
+    The default advisor considers one ordering per column combination: filter columns first, then other columns, sorted by name within each group. This limits the search and can miss a better ordering.
 
-3. *Search for the optimal index configuration*.
-    Our objective is to find the combination of indexes that optimally balances the performance benefits against the costs of storing and maintaining those indexes.
+3. *Search for a useful index configuration*.
+    The default advisor balances estimated planner cost against storage. Its greedy search does not guarantee the best combination.
     We estimate the performance improvement by using the "what if?" capabilities provided by the `hypopg` extension.
     This simulates how the Postgres query optimizer will execute a query after the addition of indexes, and reports changes based on the actual Postgres cost model.
 
@@ -547,7 +552,9 @@ Generating suggested indexes in Postgres Workbench MCP proceeds in several stage
 4. *Cost-benefit analysis*.
     When posed with two indexing alternatives, one which produces better performance and one which requires more space, how do we decide which to choose?
     Traditionally, index advisors ask for a storage budget and optimize performance with respect to that storage budget.
-    We also take a storage budget, but perform a cost-benefit analysis throughout the optimization.
+    The default advisor uses HypoPG size estimates when available and falls back to table and column statistics. If statistics are missing, ask your database administrator to check whether the table needs `ANALYZE`.
+
+    The budget applies to the combined estimated size of the proposed indexes, not a guaranteed limit on disk usage. The score also accounts for the base size of the tables. Physical sizes can differ, for example because of B-tree deduplication. Deduplication-aware scoring and a second search after an empty result are test-only experiments.
 
     We frame this as the problem of selecting a point along the [Pareto front](https://en.wikipedia.org/wiki/Pareto_front)—the set of choices for which improving one quality metric necessarily worsens another.
     In an ideal world, we might want to assess the cost of the storage and the benefit of improved performance in monetary terms.
@@ -600,7 +607,7 @@ We are working to fully validate these checks and may extend them in the future.
 - *Replication Health*. Checks replication health by monitoring lag between primary and replicas, verifying replication status, and tracking usage of replication slots.
 - *Constraint Health*. During normal operation, Postgres rejects any transactions that would cause a constraint violation.
   However, invalid constraints may occur after loading data or in recovery scenarios. This check looks for any invalid constraints.
-- *Sequence Health*. Looks for sequences that are at risk of exceeding their maximum value.
+- *Sequence Health*. Checks for sequences approaching exhaustion. If permissions prevent a read, the report marks the check incomplete and still reports warnings for readable sequences.
 
 
 ### Postgres Client Library
@@ -721,4 +728,4 @@ Contributors and AI agents should read the [product specification](SPEC.md) firs
 
 A push to a `release/**` branch rehearses the release using PostgreSQL 15, 16, 17, 18, and 19, including the index advisor tests. A manual CI run also performs this rehearsal. After lint, the dependency audit, and the full matrix succeed, CI builds a wheel and source distribution and tests the wheel in a fresh environment. Native amd64 and arm64 jobs each build one image, run the Docker integration tests against its digest, scan it, and retain a CycloneDX SBOM and vulnerability report. The rehearsal assembles the multi-platform index in a temporary registry. The resulting OCI archive, index, checksums, and Python distributions are available as workflow artifacts.
 
-Only a pushed version tag matching `pyproject.toml` (for example, `v0.5.0rc1` for package version `0.5.0rc1`) enables public promotion. The same run copies the verified index to GHCR, checks its digest, then uploads the checksummed distributions to PyPI. Before the first public tag, configure the PyPI trusted publisher for repository `zoe-tek/postgres-workbench-mcp`, workflow `build.yml`, and GitHub environment `pypi`. GHCR and PyPI publish separately. If PyPI fails after the image is published, rerun the failed job on that workflow run to use the retained distributions.
+Only a pushed version tag matching `pyproject.toml` (for example, `v0.5.0rc2` for package version `0.5.0rc2`) enables public promotion. The same run copies the verified index to GHCR, checks its digest, then uploads the checksummed distributions to PyPI. Before the first public tag, configure the PyPI trusted publisher for repository `zoe-tek/postgres-workbench-mcp`, workflow `build.yml`, and GitHub environment `pypi`. GHCR and PyPI publish separately. If PyPI fails after the image is published, rerun the failed job on that workflow run to use the retained distributions.

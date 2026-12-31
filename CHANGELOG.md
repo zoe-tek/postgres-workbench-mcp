@@ -1,5 +1,19 @@
 # Release notes
 
+## 0.5.0rc2
+
+This candidate is for evaluation with Python 3.12 or later and PostgreSQL 15–19. The nine MCP tool names and schemas and both commands (`postgres-workbench-mcp` and `postgres-mcp`) are unchanged from RC1.
+
+- **Index advice:** Reusing the advisor no longer carries cached costs, plans, sizes or temporary budget overrides into later analyses. Recommendations compare by table, ordered columns and access method, regardless of estimated size.
+- **Storage budgets:** The default advisor matches HypoPG sizes to the correct candidates and uses the same estimates for scoring, budget checks and reporting. If HypoPG cannot supply a size, the advisor uses table and column statistics. Missing statistics can now stop analysis instead of making an index appear free. Ask the database administrator to check statistics and run `ANALYZE` if needed.
+- **Sequence health:** Quoted names, including embedded dots and quotes, are handled correctly. When the role lacks permission to read a sequence, the report marks the check incomplete and still shows warnings for readable sequences.
+- **Extension diagnostics:** Messages distinguish extensions unavailable on the server from those available but not installed in the current database.
+- **Regression tests:** Restore skipped advisor cases and expand coverage of cancellation, recovery, concurrent clients, authentication and restricted access. CI retains JUnit reports and summarizes outcomes.
+
+Index sizes are estimates, not physical limits. The greedy search can miss a better combination. Deduplication-aware scoring and a second search after an empty result remain test-only.
+
+Restricted mode remains the default, with the limitation noted in 0.4.1. Use a least-privilege role. HTTP clients share that role, and HTTP authentication is off unless configured. For shared access, enable [authentication](README.md#http-authentication) and TLS. To roll back, stop RC2 and restore the previously verified package or image and its matching configuration. Keep access controls in place and verify connectivity before reopening access.
+
 ## 0.5.0rc1
 
 This candidate builds on 0.4.1 for workplace evaluation. Python 3.12 or later is required.
