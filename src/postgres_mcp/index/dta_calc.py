@@ -45,7 +45,7 @@ class DatabaseTuningAdvisor(IndexTuningBase):
         :param max_index_width: Maximum columns in an index
         :param min_column_usage: skip columns that appear in fewer than X queries
         :param seed_columns_count: how many top single-column indexes to pick as seeds
-        :param pareto_alpha: stop when relative improvement falls below this threshold
+        :param pareto_alpha: weight of log storage in the objective; higher values penalize space more
         :param min_time_improvement: stop when relative improvement falls below this threshold
         """
         super().__init__(sql_driver)
@@ -119,7 +119,7 @@ class DatabaseTuningAdvisor(IndexTuningBase):
             if final_cost < best_config[1]:
                 best_config = (final_indexes, final_cost)
 
-        # Sort recs by benefit desc
+        # The selected configuration is a set, not a priority ranking.
         return best_config
 
     async def generate_candidates(self, workload: list[tuple[str, SelectStmt, float]], existing_defs: set[str]) -> list[IndexRecommendation]:
@@ -204,14 +204,14 @@ class DatabaseTuningAdvisor(IndexTuningBase):
         - Cost: Size of base relation plus size of indexes (in bytes)
         - Benefit: Inverse of query execution time (1/time)
         - Objective function: log(time) + alpha * log(space)
-        - We want to minimize this function, with alpha=2 for 2x emphasis on performance
+        - Require a lower objective, then prefer the largest cost reduction, breaking ties by objective
         - Primary stopping criterion: minimum relative time improvement threshold
         """
         import math
 
         # Parameters
         alpha = self.pareto_alpha
-        min_time_improvement = self.min_time_improvement  # 5% default
+        min_time_improvement = self.min_time_improvement
 
         self.dta_trace("\n[GREEDY SEARCH] Starting enumeration")
         self.dta_trace(f"  - Parameters: alpha={alpha}, min_time_improvement={min_time_improvement}")

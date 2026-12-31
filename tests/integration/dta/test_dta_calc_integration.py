@@ -1,4 +1,5 @@
 import logging
+import math
 import os
 import time
 from functools import wraps
@@ -10,6 +11,7 @@ from utils import skip_or_fail
 from postgres_mcp.index.dta_calc import DatabaseTuningAdvisor
 from postgres_mcp.index.index_opt_base import IndexTuningResult
 from postgres_mcp.sql import DbConnPool
+from postgres_mcp.sql import IndexDefinition
 from postgres_mcp.sql import SqlDriver
 
 logger = logging.getLogger(__name__)
@@ -545,6 +547,100 @@ async def test_join_order_benchmark(db_connection, setup_test_tables, create_dta
             await db_connection.execute_query(cleanup_query, force_readonly=False)
         except Exception as e:
             logger.warning(f"Error during cleanup: {e}")
+
+
+@pytest_asyncio.fixture
+async def grid_advisor(db_connection, create_dta):
+    # Each (a, b) pair occurs once, with neither column in physical sort order.
+    # Use a regular table because the driver can switch pool connections.
+    await db_connection.execute_query(
+        """CREATE TABLE dta_grid AS
+           SELECT i % 200 AS a, (i / 200 + i % 200) % 150 AS b, repeat('x', 96) AS payload
+           FROM generate_series(0, 29999) AS g(i)""",
+        force_readonly=False,
+    )
+    try:
+        await db_connection.execute_query("ANALYZE dta_grid", force_readonly=False)
+        yield create_dta
+    finally:
+        await db_connection.execute_query("DROP TABLE dta_grid", force_readonly=False)
+
+
+async def grid_cost(advisor, query, *keys):
+    indexes = frozenset(IndexDefinition("dta_grid", key) for key in keys)
+    plan = await advisor.get_explain_plan_with_indexes(query, indexes)
+    cost = advisor.extract_cost_from_json_plan(plan)
+    assert math.isfinite(cost) and cost > 0
+    return cost
+
+
+@pytest.mark.asyncio
+async def test_grid_composite_beats_single_columns(grid_advisor):
+    query = "select * from dta_grid where a = 17 and b = 23"
+    result = await grid_advisor.analyze_workload(query_list=[query])
+    assert result.error is None
+    assert len(result.recommendations) == 1
+    rec = result.recommendations[0]
+    assert rec.table == "dta_grid" and set(rec.columns) == {"a", "b"}
+    composite = await grid_cost(grid_advisor, query, rec.columns)
+    assert composite == rec.individual_recommendation_cost
+    assert composite < rec.individual_base_cost
+    for key in (("a",), ("b",)):
+        assert composite < await grid_cost(grid_advisor, query, key)
+
+
+@pytest.mark.asyncio
+async def test_grid_weight_reversal(grid_advisor):
+    # Restrict to singletons so the competing configurations are unambiguous.
+    grid_advisor.max_index_width = 1
+    for hot in ("a", "b"):
+        workload = [{"query": f"select * from dta_grid where {key} = 17", "calls": 1000 if key == hot else 1} for key in ("a", "b")]
+        result = await grid_advisor.analyze_workload(workload=workload)
+        assert result.error is None
+        assert [rec.columns for rec in result.recommendations] == [(hot,)]
+        rec = result.recommendations[0]
+        expected = sum([q["calls"] * await grid_cost(grid_advisor, q["query"], rec.columns) for q in workload]) / len(workload)
+        assert rec.individual_recommendation_cost == pytest.approx(expected)
+        assert expected < rec.individual_base_cost
+
+
+@pytest.mark.asyncio
+async def test_grid_storage_objective_boundary(grid_advisor, db_connection, record_testsuite_property):
+    # A single candidate makes the break-even alpha measurable without relying
+    # on result ordering or a PostgreSQL-version-specific planner cost.
+    query = "select * from dta_grid where a = 17"
+    grid_advisor.pareto_alpha = 0.0
+    baseline = await grid_advisor.analyze_workload(query_list=[query])
+    assert baseline.error is None and len(baseline.recommendations) == 1
+    rec = baseline.recommendations[0]
+    assert rec.columns == ("a",) and rec.estimated_size_bytes > 0
+    # HypoPG state is session-local: create and measure in one checkout.
+    # These are independent estimates, not measurements of a physical index.
+    sizes = await db_connection.execute_query(
+        """SELECT hypopg_reset();
+           SELECT hypopg_relation_size(indexrelid) AS bytes
+           FROM hypopg_create_index('CREATE INDEX ON dta_grid USING btree (a)')"""
+    )
+    assert sizes and len(sizes) == 1
+    hypopg_bytes = sizes[0].cells["bytes"]
+    assert hypopg_bytes > 0
+    record_testsuite_property("dta_grid_advisor_bytes", rec.estimated_size_bytes)
+    record_testsuite_property("dta_grid_hypopg_bytes", hypopg_bytes)
+    record_testsuite_property("dta_grid_hypopg_to_advisor_ratio", hypopg_bytes / rec.estimated_size_bytes)
+    rows = await db_connection.execute_query("SELECT pg_total_relation_size('dta_grid') AS bytes")
+    assert rows and rows[0].cells["bytes"] > 0
+    space_penalty = math.log1p(rec.estimated_size_bytes / rows[0].cells["bytes"])
+    benefit = math.log(rec.individual_base_cost / rec.individual_recommendation_cost)
+    assert math.isfinite(benefit) and benefit > 0
+    threshold = benefit / space_penalty
+    for factor in (0.5, 2.0):
+        grid_advisor.pareto_alpha = threshold * factor
+        result = await grid_advisor.analyze_workload(query_list=[query])
+        assert result.error is None
+        if factor < 1:
+            assert [(r.columns, r.estimated_size_bytes) for r in result.recommendations] == [(rec.columns, rec.estimated_size_bytes)]
+        else:
+            assert result.recommendations == []
 
 
 @pytest.mark.asyncio
