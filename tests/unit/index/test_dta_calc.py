@@ -24,6 +24,24 @@ from postgres_mcp.sql import SafeSqlDriver
 logger = getLogger(__name__)
 
 
+def test_recommendation_identity_ignores_mutable_metadata():
+    original = IndexRecommendation("orders", ("customer", "id"))
+    equivalent = IndexRecommendation("orders", ("customer", "id"), estimated_size_bytes=8192)
+    stored = {original}
+    original.potential_problematic_reason = "warning"
+    original.estimated_size_bytes = 4096
+    assert original == equivalent
+    assert hash(original) == hash(equivalent)
+    assert equivalent in stored
+    assert len({original, equivalent}) == 1
+    assert stored - {equivalent} == set()
+    assert original != IndexRecommendation("orders", ("id", "customer"))
+    assert original != IndexRecommendation("history", ("customer", "id"))
+    assert original != IndexRecommendation("orders", ("customer", "id"), using="brin")
+    assert original != original.index_definition
+    assert original.__eq__(object()) is NotImplemented
+
+
 class MockCell:
     def __init__(self, data: Dict[str, Any]):
         self.cells = data

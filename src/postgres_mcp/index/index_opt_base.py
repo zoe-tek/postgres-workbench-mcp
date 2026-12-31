@@ -77,8 +77,10 @@ class IndexRecommendation:
     def __hash__(self) -> int:
         return self._definition.__hash__()
 
-    def __eq__(self, other: Any) -> bool:
-        return self._definition.__eq__(other.index_config)
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, IndexRecommendation):
+            return NotImplemented
+        return self._definition == other.index_definition
 
     def __str__(self) -> str:
         return self._definition.__str__() + f" (estimated_size_bytes: {self.estimated_size_bytes})"
