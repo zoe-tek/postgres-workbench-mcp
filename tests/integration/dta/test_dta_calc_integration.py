@@ -1253,3 +1253,156 @@ async def test_repeated_key_deduplication(grid_advisor, db_connection, record_te
     }.items():
         record_testsuite_property(f"dta_dedup_{copies * 30000}_{metric}", value)
     assert not (estimate <= budget < compact)
+
+
+# Expressions are fixed fixture SQL. k = 1 is present even in the skewed tail.
+# Keep 200 keys across scales and vary cardinality at a fixed 60k rows.
+STORAGE_CASES = [
+    ("int_10k", 10000, 200, "k AS a"),
+    ("int_30k", 30000, 200, "k AS a"),
+    ("int_60k", 60000, 200, "k AS a"),
+    ("int_100k", 100000, 200, "k AS a"),
+    ("int_few", 60000, 8, "k AS a"),
+    ("int_medium", 60000, 3000, "k AS a"),
+    ("int_near_unique", 60000, 50000, "k AS a"),
+    ("int_unique", 60000, 60000, "k AS a"),
+    ("bigint", 60000, 200, "k::bigint AS a"),
+    ("date", 60000, 200, "DATE '2020-01-01' + k AS a"),
+    ("fixed", 60000, 200, "lpad(k::text, 64, '0')::varchar(64) AS a"),
+    ("varchar", 60000, 200, "(k::text || repeat('x', k % 60))::varchar(64) AS a"),
+    ("skew", 60000, 200, "CASE WHEN i < 48000 THEN 0 ELSE k END AS a"),
+    ("pair_repeat", 60000, 200, "k % 20 AS a, k / 20 AS b"),
+    ("pair_unique", 60000, 60000, "k % 20 AS a, k / 20 AS b"),
+]
+
+
+async def measure_storage_decisions(advisor, workload, candidate, baseline, indexed, storage, physical, fallback, record):
+    # Isolate this key, not a competing prefix. A planner rejection is not a
+    # budget miss. Hold planner benefit fixed when varying only storage.
+    estimate = candidate.estimated_size_bytes
+    eligible = (baseline - indexed) / baseline >= advisor.min_time_improvement
+    benefit = math.log(baseline / indexed)
+    estimated_alpha = benefit / math.log1p(estimate / storage)
+    physical_alpha = benefit / math.log1p(physical / storage)
+    record("eligible", int(eligible))
+    record("estimated_alpha", estimated_alpha)
+    record("fallback_alpha", benefit / math.log1p(fallback / storage))
+    record("physical_alpha", physical_alpha)
+
+    async def selected(mib, alpha):
+        advisor.budget_mb = mib
+        advisor.pareto_alpha = alpha
+        chosen, cost = await advisor._enumerate_greedy(workload, set(), baseline, {candidate})
+        assert cost == pytest.approx(indexed if chosen else baseline)
+        return bool(chosen)
+
+    assert await selected(-1, 0.0) == eligible
+    # The public budget is integer MiB; bracket the real size where possible.
+    # Sub-MiB indexes have no positive integer budget below their size.
+    unit = 1024**2
+    ceiling = math.ceil(physical / unit)
+    for mib in sorted({1, max(1, ceiling - 1), ceiling, ceiling + 1}):
+        accepted = await selected(mib, 0.0)
+        budget = mib * unit
+        record(f"accepted_{mib}mib", int(accepted))
+        record(f"false_rejection_{mib}mib", int(eligible and not accepted and physical <= budget))
+        record(f"overrun_{mib}mib", int(accepted and physical > budget))
+        record(f"fallback_model_accepted_{mib}mib", int(eligible and fallback <= budget))
+        assert accepted == (eligible and estimate <= budget)
+
+    if eligible and not math.isclose(estimated_alpha, physical_alpha):
+        midpoint = (estimated_alpha + physical_alpha) / 2
+        accepted = await selected(-1, midpoint)
+        assert accepted == (midpoint < estimated_alpha)
+        record("midpoint_selected", int(accepted))
+        record("midpoint_physical_model", int(midpoint < physical_alpha))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("case", "rows", "distinct", "projection"), STORAGE_CASES, ids=[c[0] for c in STORAGE_CASES])
+async def test_storage_estimator_profile(create_dta, db_connection, record_testsuite_property, monkeypatch, case, rows, distinct, projection):
+    """Characterize both error directions without requiring a particular estimation error."""
+    keys = ("a", "b") if case.startswith("pair_") else ("a",)
+    columns = ", ".join(keys)
+    predicate = {"varchar": "a = '1x'", "fixed": "a = '" + "0" * 63 + "1'", "date": "a = DATE '2020-01-02'"}.get(case, "a = 1")
+    if len(keys) == 2:
+        predicate += " AND b = 0"
+    query = f"SELECT * FROM dta_grid WHERE {predicate}"
+    stmt = parse_sql(query)[0].stmt
+    assert isinstance(stmt, SelectStmt)
+    workload = [(query, stmt, 1.0)]
+
+    def record(metric, value):
+        assert math.isfinite(value)
+        record_testsuite_property(f"dta_profile_{case}_{metric}", value)
+
+    await db_connection.execute_query(
+        f"""CREATE TABLE dta_grid AS SELECT {projection}, repeat('x', 96) AS payload
+            FROM (SELECT i, i % {distinct} AS k FROM generate_series(0, {rows - 1}) AS g(i)) AS source_rows""",
+        force_readonly=False,
+    )
+    try:
+        await db_connection.execute_query("ANALYZE dta_grid", force_readonly=False)
+        stats = await db_connection.execute_query(
+            f"""SELECT count(*) AS total, count(DISTINCT ({columns})) AS cardinality,
+                       count(*) FILTER (WHERE {predicate}) AS matches,
+                       pg_total_relation_size('dta_grid') AS storage FROM dta_grid"""
+        )
+        assert stats and len(stats) == 1
+        data = stats[0].cells
+        assert (data["total"], data["cardinality"]) == (rows, distinct)
+        expected_matches = 60 if case == "skew" else (rows - 2) // distinct + 1
+        assert data["matches"] == expected_matches and data["storage"] > 0
+        for metric, value in data.items():
+            record(metric, value)
+
+        advisor = create_dta
+        advisor.max_runtime_seconds = 0
+        candidates = await advisor.generate_candidates(workload, set())
+        (candidate,) = [c for c in candidates if c.columns == keys]
+        hypopg = await grid_index_bytes(db_connection, keys)
+        assert candidate.estimated_size_bytes == hypopg
+        # Run the same workload through a fresh restricted advisor. Withhold
+        # the sizing rows only after SQL validation and execution.
+        restricted = SafeSqlDriver(db_connection)
+        execute = restricted.execute_query
+        withheld = False
+
+        async def without_sizes(sql, *args, **kwargs):
+            nonlocal withheld
+            result = await execute(sql, *args, **kwargs)
+            if "hypopg_relation_size" in sql:
+                withheld = True
+                return []
+            return result
+
+        monkeypatch.setattr(restricted, "execute_query", without_sizes)
+        fallback_candidates = await DatabaseTuningAdvisor(sql_driver=restricted).generate_candidates(workload, set())
+        (fallback,) = [c.estimated_size_bytes for c in fallback_candidates if c.columns == keys]
+        assert withheld and fallback > 0
+        baseline = await grid_cost(advisor, query)
+        indexed = await grid_cost(advisor, query, keys)
+        record("baseline_cost", baseline)
+        record("indexed_cost", indexed)
+
+        # Drop both indexes before scoring so no physical index contaminates
+        # relation size, candidate detection or the advisor's hypothetical plans.
+        await db_connection.execute_query(
+            f"""CREATE INDEX dta_compact ON dta_grid ({columns}) WITH (deduplicate_items = on);
+                CREATE INDEX dta_plain ON dta_grid ({columns}) WITH (deduplicate_items = off)""",
+            force_readonly=False,
+        )
+        sizes = await db_connection.execute_query("SELECT pg_relation_size('dta_compact') AS compact, pg_relation_size('dta_plain') AS plain")
+        assert sizes and len(sizes) == 1
+        await db_connection.execute_query("DROP INDEX dta_compact, dta_plain", force_readonly=False)
+        compact, plain = sizes[0].cells["compact"], sizes[0].cells["plain"]
+        assert compact > 0 and plain > 0
+        record("compact_bytes", compact)
+        record("plain_bytes", plain)
+        for name, estimate in (("hypopg", hypopg), ("fallback", fallback)):
+            record(f"{name}_bytes", estimate)
+            record(f"{name}_compact_ratio", estimate / compact)
+            record(f"{name}_plain_ratio", estimate / plain)
+        await measure_storage_decisions(advisor, workload, candidate, baseline, indexed, data["storage"], compact, fallback, record)
+    finally:
+        await db_connection.execute_query("DROP TABLE dta_grid", force_readonly=False)
