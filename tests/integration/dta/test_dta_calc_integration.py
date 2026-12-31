@@ -6,12 +6,14 @@ from functools import wraps
 
 import pytest
 import pytest_asyncio
+from psycopg.sql import Identifier
 from utils import skip_or_fail
 
 from postgres_mcp.index.dta_calc import DatabaseTuningAdvisor
 from postgres_mcp.index.index_opt_base import IndexTuningResult
 from postgres_mcp.sql import DbConnPool
 from postgres_mcp.sql import IndexDefinition
+from postgres_mcp.sql import SafeSqlDriver
 from postgres_mcp.sql import SqlDriver
 
 logger = logging.getLogger(__name__)
@@ -641,6 +643,80 @@ async def test_grid_storage_objective_boundary(grid_advisor, db_connection, reco
             assert [(r.columns, r.estimated_size_bytes) for r in result.recommendations] == [(rec.columns, rec.estimated_size_bytes)]
         else:
             assert result.recommendations == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("case", "column", "value"),
+    [
+        ("grid", "a", 17),
+        ("unique", "unique_key", 17),
+        ("skew", "skew_key", 17),
+        ("wide", "wide_key", "0" * 62 + "17"),
+    ],
+)
+async def test_physical_index_size_and_budget(grid_advisor, db_connection, record_testsuite_property, case, column, value):
+    """Measure the same B-tree before and after creation, only in the disposable fixture."""
+    if case != "grid":
+        # a * 150 + b covers 0..29999 once. Half the skewed rows share key 0.
+        await db_connection.execute_query(
+            """ALTER TABLE dta_grid
+               ADD COLUMN unique_key integer GENERATED ALWAYS AS (a * 150 + b) STORED,
+               ADD COLUMN skew_key integer GENERATED ALWAYS AS (CASE WHEN a >= 100 THEN 0 ELSE (a * 150 + b) % 200 END) STORED,
+               ADD COLUMN wide_key varchar(64) GENERATED ALWAYS AS (lpad((a * 150 + b)::text, 64, '0')) STORED""",
+            force_readonly=False,
+        )
+        await db_connection.execute_query("ANALYZE dta_grid", force_readonly=False)
+
+    query = SafeSqlDriver.param_sql_to_query("SELECT * FROM dta_grid WHERE {} = {}", [Identifier(column), value])
+    # Isolate the hard budget from the soft storage penalty. Do both analyses
+    # before building anything: existing indexes are filtered out by the advisor.
+    grid_advisor.pareto_alpha = 0.0
+    baseline = await grid_advisor.analyze_workload(query_list=[query])
+    assert baseline.error is None and len(baseline.recommendations) == 1
+    rec = baseline.recommendations[0]
+    assert (rec.table, rec.columns, rec.using) == ("dta_grid", (column,), "btree")
+    estimate = rec.estimated_size_bytes
+    assert estimate > 0
+    limited = await grid_advisor.analyze_workload(query_list=[query], max_index_size_mb=1)
+    assert limited.error is None
+    budget = 1024 * 1024
+    assert [r.columns for r in limited.recommendations] == ([(column,)] if estimate <= budget else [])
+
+    # Identical DDL for both measurements; HypoPG state must stay on one connection.
+    template = "CREATE INDEX dta_probe ON dta_grid USING btree ({})"
+    ddl = SafeSqlDriver.param_sql_to_query(template, [Identifier(column)])
+    hypothetical = await SafeSqlDriver.execute_param_query(
+        db_connection,
+        "SELECT hypopg_reset(); SELECT hypopg_relation_size(indexrelid) AS bytes FROM hypopg_create_index({})",
+        [ddl],
+    )
+    assert hypothetical and len(hypothetical) == 1
+    hypopg = hypothetical[0].cells["bytes"]
+    # grid_advisor drops the table and its index even on an assertion failure.
+    await SafeSqlDriver.execute_param_query(db_connection, template, [Identifier(column)])
+    physical = await SafeSqlDriver.execute_param_query(
+        db_connection,
+        """SELECT pg_relation_size('dta_probe'::regclass) AS bytes, avg_width, n_distinct
+           FROM pg_stats WHERE schemaname = current_schema() AND tablename = 'dta_grid' AND attname = {}""",
+        [column],
+    )
+    assert physical and len(physical) == 1
+    actual = physical[0].cells["bytes"]
+    assert actual > 0 and hypopg > 0
+    # Characterize accuracy without baking today's errors into assertions.
+    for metric, number in {
+        "avg_width": physical[0].cells["avg_width"],
+        "n_distinct": physical[0].cells["n_distinct"],
+        "advisor_bytes": estimate,
+        "hypopg_bytes": hypopg,
+        "physical_bytes": actual,
+        "advisor_to_physical": estimate / actual,
+        "hypopg_to_physical": hypopg / actual,
+        "recommended_at_1mib": int(bool(limited.recommendations)),
+        "fits_1mib": int(actual <= budget),
+    }.items():
+        record_testsuite_property(f"dta_size_{case}_{metric}", number)
 
 
 @pytest.mark.asyncio
