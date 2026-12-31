@@ -3,6 +3,7 @@ import math
 import os
 import time
 from functools import wraps
+from itertools import combinations
 
 import pytest
 import pytest_asyncio
@@ -1294,10 +1295,73 @@ async def test_diminishing_returns(db_connection, create_dta):
             logger.warning(f"Error during cleanup: {e}")
 
 
+async def pareto_workload_cost(advisor, queries, indexes):
+    # Direct query lists have equal weights. Measure the whole workload, not
+    # just the query whose predicate matches the leading key.
+    costs = []
+    for query in queries:
+        plan = await advisor.get_explain_plan_with_indexes(query, frozenset(indexes))
+        cost = advisor.extract_cost_from_json_plan(plan)
+        assert math.isfinite(cost) and cost > 0
+        costs.append(cost)
+    return sum(costs) / len(costs)
+
+
+async def measure_pareto_candidates(db_connection, advisor, queries, record):
+    rows = await db_connection.execute_query("SELECT pg_total_relation_size('pareto_test') AS bytes")
+    assert rows and rows[0].cells["bytes"] > 0
+    base_bytes = rows[0].cells["bytes"]
+    baseline = await pareto_workload_cost(advisor, queries, [])
+    record("dta_pareto_base_bytes", base_bytes)
+    record("dta_pareto_base_cost", baseline)
+
+    # Enumerate the fixture's keys independently of the advisor's filters and
+    # size cache. A missing candidate must not lower the expected threshold.
+    columns = ("col1", "col2", "col3", "col4")
+    measurements = {}
+    thresholds = []
+    for width in (1, 2, 3):
+        for keys in combinations(columns, width):
+            index = IndexDefinition("pareto_test", keys)
+            rows = await SafeSqlDriver.execute_param_query(
+                db_connection,
+                "SELECT hypopg_reset(); SELECT hypopg_relation_size(indexrelid) AS bytes FROM hypopg_create_index({})",
+                [index.definition],
+            )
+            assert rows and len(rows) == 1
+            size = rows[0].cells["bytes"]
+            assert 0 < size <= advisor.budget_mb * 1024 * 1024
+            cost = await pareto_workload_cost(advisor, queries, [index])
+            improvement = (baseline - cost) / baseline
+            penalty = math.log1p(size / base_bytes)
+            benefit = math.log(baseline / cost)
+            threshold = benefit / penalty
+            if improvement >= advisor.min_time_improvement:
+                thresholds.append(threshold)
+            measurements[index] = (cost, size)
+            prefix = "dta_pareto_" + "_".join(keys)
+            for metric, value in {
+                "cost": cost,
+                "bytes": size,
+                "relative_improvement": improvement,
+                "log_storage_penalty": penalty,
+                "gain_at_1_5": benefit - 1.5 * penalty,
+                "break_even_alpha": threshold,
+            }.items():
+                record(f"{prefix}_{metric}", value)
+
+    record("dta_pareto_candidate_count", len(measurements))
+    record("dta_pareto_eligible_count", len(thresholds))
+    assert thresholds, "No candidate meets the minimum workload improvement"
+    boundary = max(thresholds)
+    assert math.isfinite(boundary) and boundary > 0
+    record("dta_pareto_break_even_alpha", boundary)
+    return baseline, base_bytes, measurements, boundary
+
+
 @pytest.mark.asyncio
-@retry(max_attempts=3, delay=2)  # Add retry decorator for flaky test
-async def test_pareto_optimization_basic(db_connection, create_dta):
-    """Basic test for Pareto optimal index selection with diminishing returns."""
+async def test_pareto_optimization_basic(db_connection, create_dta, record_testsuite_property):
+    """Check the original alpha and both sides of the first greedy decision."""
     dta = create_dta
 
     try:
@@ -1342,48 +1406,44 @@ async def test_pareto_optimization_basic(db_connection, create_dta):
             "SELECT * FROM pareto_test WHERE col4 = 'text-50'",
         ]
 
-        # Run each query multiple times to ensure statistics are captured
-        for _ in range(3):  # Run more iterations for stability
-            for query in queries:
-                for _ in range(10):  # More repetitions
-                    await db_connection.execute_query(query)
-
-        # Reset HypoPG to ensure clean state
-        await db_connection.execute_query("SELECT hypopg_reset()", force_readonly=False)
-
-        # Try running DTA with clear settings
-        dta.min_time_improvement = 0.01  # Use minimal threshold
-        dta.pareto_alpha = 1.5  # Balanced setting
-
-        # Run with relaxed thresholds
-        session = await dta.analyze_workload(
-            query_list=queries,
-            min_calls=1,
-            min_avg_time_ms=0.01,  # Very low threshold to ensure queries are considered
-        )
-
-        # Just verify that we get some recommendations
-        if len(session.recommendations) == 0:
-            logger.warning("No recommendations produced, but continuing")
-            pytest.skip("No recommendations produced - skipping validation")
-            return
-
-        logger.info(f"Number of recommendations: {len(session.recommendations)}")
-
-        # Verify the recommendations include the columns we expect
-        expected_columns = ["col1", "col2", "col3", "col4"]
-        for rec in session.recommendations:
-            logger.info(f"Recommended index: {rec.definition}")
-            # At least one recommendation should be for a column we expect
-            has_expected_column = any(col in rec.columns for col in expected_columns)
-            assert has_expected_column, f"Recommendation {rec.definition} doesn't include any expected columns"
+        dta.min_time_improvement = 0.01
+        baseline, base_bytes, measurements, boundary = await measure_pareto_candidates(db_connection, dta, queries, record_testsuite_property)
+        # Above the largest eligible break-even alpha, no first step can
+        # improve the objective. Below it, at least one must be selected.
+        for label, alpha in (("original", 1.5), ("low", boundary / 2), ("high", boundary * 2)):
+            dta.pareto_alpha = alpha
+            session = await dta.analyze_workload(query_list=queries, min_calls=1, min_avg_time_ms=0.01)
+            prefix = f"dta_pareto_{label}"
+            record_testsuite_property(f"{prefix}_alpha", alpha)
+            record_testsuite_property(f"{prefix}_error", int(session.error is not None))
+            record_testsuite_property(f"{prefix}_count", len(session.recommendations))
+            assert session.error is None
+            assert len(session.workload) == len(queries)
+            assert bool(session.recommendations) == (alpha < boundary), (label, alpha, boundary)
+            selected = set()
+            for rec in session.recommendations:
+                index = IndexDefinition(rec.table, rec.columns, rec.using)
+                assert index in measurements and index not in selected
+                selected.add(index)
+                cost, size = measurements[index]
+                assert rec.individual_base_cost == pytest.approx(baseline)
+                assert rec.individual_recommendation_cost == pytest.approx(cost)
+                assert rec.estimated_size_bytes == size
+            if selected:
+                total = sum(measurements[index][1] for index in selected)
+                final_cost = await pareto_workload_cost(dta, queries, selected)
+                gain = math.log(baseline / final_cost) - alpha * math.log1p(total / base_bytes)
+                record_testsuite_property(f"{prefix}_bytes", total)
+                record_testsuite_property(f"{prefix}_cost", final_cost)
+                record_testsuite_property(f"{prefix}_gain", gain)
+                assert total <= dta.budget_mb * 1024 * 1024
+                assert gain > 0
 
     finally:
-        # Clean up in finally block
         try:
+            await db_connection.execute_query("SELECT hypopg_reset()")
+        finally:
             await db_connection.execute_query("DROP TABLE IF EXISTS pareto_test", force_readonly=False)
-        except Exception as e:
-            logger.warning(f"Error during cleanup: {e}")
 
 
 @pytest.mark.asyncio
