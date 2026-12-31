@@ -167,6 +167,32 @@ async def test_generate_candidates(async_sql_driver, create_dta):
 
 
 @pytest.mark.asyncio
+async def test_reused_advisor_recomputes_weighted_costs(create_dta, monkeypatch):
+    candidates = [IndexRecommendation("items", (column,)) for column in ("a", "b")]
+    monkeypatch.setattr(create_dta, "_run_prechecks", AsyncMock(return_value=None))
+    monkeypatch.setattr(create_dta, "_get_existing_indexes", AsyncMock(return_value=[]))
+    monkeypatch.setattr(create_dta, "generate_candidates", AsyncMock(return_value=candidates))
+    monkeypatch.setattr(create_dta, "_get_table_size", AsyncMock(return_value=10_000_000))
+    monkeypatch.setattr(create_dta, "_estimate_index_size", AsyncMock(return_value=1024))
+
+    async def plan(query, indexes, *args):
+        matched = any(f"where {idx.columns[0]} =" in query for idx in indexes)
+        return {"Plan": {"Total Cost": 10 if matched else 100}}
+
+    planner = AsyncMock(side_effect=plan)
+    monkeypatch.setattr("postgres_mcp.index.index_opt_base.ExplainPlanTool.generate_explain_plan_with_hypothetical_indexes", planner)
+    for hot in ("a", "b"):
+        workload = [{"query": f"select * from items where {col} = 1", "calls": 100 if hot == col else 1} for col in ("a", "b")]
+        session = await create_dta.analyze_workload(workload=workload)
+        assert session.error is None
+        assert [rec.columns for rec in session.recommendations] == [(hot,)]
+        assert session.recommendations[0].individual_recommendation_cost == 550
+        # Two queries, each planned once for the baseline, each singleton and the pair.
+        assert planner.await_count == 8
+        planner.reset_mock()
+
+
+@pytest.mark.asyncio
 async def test_analyze_workload(async_sql_driver, create_dta):
     async def mock_execute_query(query):
         logger.info(f"Query: {query}")

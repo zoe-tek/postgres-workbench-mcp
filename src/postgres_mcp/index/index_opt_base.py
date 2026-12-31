@@ -212,8 +212,12 @@ class IndexTuningBase(ABC):
         self._analysis_start_time = time.time()
         self._dta_traces = []  # Reset traces at start of analysis
 
-        # Clear the cache at the beginning of each analysis
-        self._size_estimate_cache = {}
+        # Costs are keyed by configuration, not workload weights. Plans and
+        # relation statistics can also change between calls on a reused advisor.
+        self.cost_cache.clear()
+        self._explain_plans_cache.clear()
+        self._table_size_cache.clear()
+        self._size_estimate_cache.clear()
 
         if max_index_size_mb > 0:
             self.budget_mb = max_index_size_mb
