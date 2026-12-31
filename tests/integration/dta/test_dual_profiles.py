@@ -69,7 +69,12 @@ class Probe(DatabaseTuningAdvisor):
         actual = sum(1 << ids[c.index_definition] for c in selected)
         assert actual == experiment.greedy(limit, soft=False)
         assert cost == pytest.approx(experiment.costs[actual])
-        for mask in {actual, experiment.greedy(limit, soft=True)}:
+        split = experiment.greedy(limit, soft=True)
+        # All policies share the frozen measurements; the production probe has no timeout.
+        fallback = experiment.fallback(limit, actual, completed=True, load=lambda: experiment.expected)
+        assert fallback == (actual or split)
+        assert experiment.costs[fallback] <= cost
+        for mask in {actual, split, fallback}:
             group = {c for i, c in enumerate(candidates) if mask & (1 << i)}
             formatted = await self._format_recommendations(workload, (group, experiment.costs[mask]))
             assert {r.definition for r in formatted} == {c.definition for c in group}
@@ -164,7 +169,7 @@ async def test_competing_candidates(test_postgres_connection_string, record_test
         record("base", exp.base)
         for mask, cost in enumerate(exp.costs):
             record(f"subset{mask}_cost", cost)
-        budgets = (1, 2, 3, 4, 5, 8, 12)
+        budgets = (1, 2, 3, 4, 5, 6, 8, 12)
         decisions = {}
         for mib in budgets:
             record(f"mib{mib}_production", await advisor.verify(workload, candidates, exp, mib))

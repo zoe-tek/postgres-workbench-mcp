@@ -16,17 +16,43 @@ TRAP = Competition(10 * MIB, (100, 60, 70, 45, 72, 48, 40, 35), (4 * MIB, MIB, M
 
 
 class CachedAdvisor(DatabaseTuningAdvisor):
-    async def search(self, keys, group):
-        self._table_size_cache["probe"] = TRAP.base
-        self._size_estimate_cache.update(zip(keys, TRAP.charges))
-        for mask, cost in enumerate(TRAP.costs):
+    async def search(self, keys, group, experiment=TRAP):
+        self._table_size_cache["probe"] = experiment.base
+        self._size_estimate_cache.update(zip(keys, experiment.charges))
+        for mask, cost in enumerate(experiment.costs):
             self.cost_cache[frozenset(k for i, k in enumerate(keys) if mask & (1 << i))] = cost
-        return await self._enumerate_greedy([], set(), TRAP.costs[0], group)
+        return await self._enumerate_greedy([], set(), experiment.costs[0], group)
 
-    async def format_choice(self, choice, cost, keys):
+    async def format_choice(self, choice, cost, keys, experiment=TRAP):
         result = await self._format_recommendations([], (choice, cost))
-        assert self._size_estimate_cache == dict(zip(keys, TRAP.charges))
+        assert self._size_estimate_cache == dict(zip(keys, experiment.charges))
         return result
+
+
+@pytest.mark.asyncio
+async def test_recovered_pair_uses_cached_charges_and_public_sizes(monkeypatch):
+    driver = MagicMock()
+    advisor = CachedAdvisor(driver, budget_mb=4, max_runtime_seconds=0)
+    exp = Competition(4 * MIB, (100, 60, 60, 30), (2 * MIB, 2 * MIB), (MIB, MIB))
+    candidates = sorted([IndexRecommendation("probe", (key,)) for key in "ba"], key=lambda c: c.definition)
+    keys = [c.index_definition for c in candidates]
+    selected, cost = await advisor.search(keys, set(candidates), exp)
+    assert not selected and cost == exp.costs[0]
+    cached = advisor.cost_cache.copy()
+    mask = exp.fallback(4 * MIB, 0, completed=True, load=lambda: exp.expected)
+    assert mask == 3
+    formatted = await advisor.format_choice(set(candidates), exp.costs[mask], keys, exp)
+    assert advisor.cost_cache == cached
+    session = IndexTuningResult("fallback", 4, recommendations=formatted)
+    monkeypatch.setattr(advisor, "analyze_workload", AsyncMock(return_value=session))
+    presentation = TextPresentation(driver, advisor)
+    monkeypatch.setattr(presentation, "_generate_query_impact", AsyncMock(return_value=[]))
+    response = await presentation.analyze_queries(["SELECT * FROM probe WHERE a=1 OR b=1"], max_index_size_mb=4)
+    summary, items = response["summary"], response["recommendations"]
+    assert isinstance(summary, dict) and isinstance(items, list)
+    assert summary["total_size_bytes"] == humanize.naturalsize(4 * MIB)
+    assert [item["index_estimated_size"] for item in items] == [humanize.naturalsize(2 * MIB)] * 2
+    driver.execute_query.assert_not_called()
 
 
 @pytest.mark.asyncio
