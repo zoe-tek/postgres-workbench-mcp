@@ -11,7 +11,17 @@ from shadow_storage import shadow_bytes
 from postgres_mcp.sql import SafeSqlDriver
 
 INT = dict(
-    reltuples=60000, relpages=500, heap_bytes=500 * 8192, block_size=8192, n_distinct=200, avg_width=4, attoptions=None, null_frac=0, atttypid=23
+    reltuples=60000,
+    relpages=500,
+    heap_bytes=500 * 8192,
+    block_size=8192,
+    n_distinct=200,
+    avg_width=4,
+    attoptions=None,
+    null_frac=0,
+    atttypid=23,
+    ndv_override=False,
+    zero_nulls=True,
 )
 
 
@@ -37,8 +47,11 @@ def test_replay_and_gates():
         ({"block_size": 16384}, "layout"),
         ({"n_distinct": -1}, "cardinality"),
         ({"n_distinct": 15000}, "cardinality"),
-        ({"null_frac": 0.01}, "uncertain"),
-        ({"attoptions": ["n_distinct=1"]}, "uncertain"),
+        ({"null_frac": 0.01, "zero_nulls": False}, "nulls"),
+        ({"zero_nulls": None}, "unknown_nulls"),
+        ({"ndv_override": "false"}, "unknown_options"),
+        ({"attoptions": ["n_distinct=1"], "ndv_override": True}, "override"),
+        ({"attoptions": "{n_distinct_inherited=-0.1}", "ndv_override": True}, "override"),
         ({"atttypid": 1700}, "unsupported"),
         ({"atttypid": 1043, "collisdeterministic": False}, "unsupported"),
         ({"atttypid": 1043, "collisdeterministic": True, "atttypmod": -1}, "unsupported"),
@@ -46,6 +59,13 @@ def test_replay_and_gates():
 )
 def test_no_discount(change, reason):
     assert shadow_bytes(MIB, [INT | change], deduplicate=True) == (MIB, reason)
+
+
+@pytest.mark.parametrize("options", [None, [], "{}", ["other=1"]])
+@pytest.mark.parametrize("fraction", [0.0, "0.0"])
+def test_server_flags_not_driver_representation(options, fraction):
+    col = dict(INT, attoptions=options, null_frac=fraction)
+    assert shadow_bytes(MIB, [col], deduplicate=True) == (499712, "modeled")
 
 
 def test_utf8_character_bound():

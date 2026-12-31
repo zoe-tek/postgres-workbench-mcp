@@ -8,6 +8,10 @@ MIB = 1024**2
 # Only public metadata; no exact cardinalities, table contents or physical index sizes.
 METADATA = """
 SELECT a.attname, a.atttypid, a.atttypmod, a.attoptions, co.collisdeterministic,
+       a.attoptions IS NULL AS options_null, cardinality(a.attoptions) AS option_count,
+       EXISTS (SELECT 1 FROM unnest(a.attoptions) AS opt(item)
+               WHERE split_part(opt.item, '=', 1) IN ('n_distinct', 'n_distinct_inherited')) AS ndv_override,
+       s.null_frac = 0 AS zero_nulls,
        c.reltuples, c.relpages, pg_relation_size(c.oid) AS heap_bytes,
        current_setting('block_size')::integer AS block_size,
        s.avg_width, s.n_distinct, s.null_frac
@@ -37,8 +41,12 @@ def shadow_bytes(baseline: int, columns: list[dict[str, Any]], *, deduplicate: b
         return baseline, "missing"
     if block != 8192 or col["relpages"] <= 0 or col["relpages"] * block != col["heap_bytes"]:
         return baseline, "layout"
-    if col["attoptions"] or col["null_frac"] != 0:
-        return baseline, "uncertain"
+    # Use server-side predicates, not Python truthiness of a returned array
+    # or equality between a possibly text-encoded fraction and an integer.
+    if col.get("ndv_override") is not False:
+        return baseline, "override" if col.get("ndv_override") is True else "unknown_options"
+    if col.get("zero_nulls") is not True:
+        return baseline, "nulls" if col.get("zero_nulls") is False else "unknown_nulls"
     # Only built-in default operator classes in these fixtures. VARCHAR typmod
     # is a character limit plus four; reserve four UTF-8 bytes per character.
     width = {23: 4, 20: 8, 1082: 4}.get(col["atttypid"])
