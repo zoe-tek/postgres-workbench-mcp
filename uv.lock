@@ -1337,7 +1337,7 @@ wheels = [
 
 [[package]]
 name = "postgres-workbench-mcp"
-version = "0.5.0rc2"
+version = "0.5.0rc3"
 source = { editable = "." }
 dependencies = [
     { name = "attrs" },
