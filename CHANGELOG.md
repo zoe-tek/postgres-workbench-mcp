@@ -1,5 +1,9 @@
 # Release notes
 
+## 0.5.0rc3
+
+This evaluation candidate keeps the RC2 application and dependencies unchanged. CI now checks documentation-only changes, restricts token permissions and pins external actions. Release builds produce a checksum manifest, with separate review gates before registry publication. Use the new candidate checksums; the packaged documentation and source archive have changed.
+
 ## 0.5.0rc2
 
 This candidate is for evaluation with Python 3.12 or later and PostgreSQL 15–19. The nine MCP tool names and schemas and both commands (`postgres-workbench-mcp` and `postgres-mcp`) are unchanged from RC1.
