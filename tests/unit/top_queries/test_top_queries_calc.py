@@ -190,9 +190,11 @@ async def test_extension_not_installed(mock_pg13_driver, mock_extension_not_inst
     # Try to get top queries when extension is not installed
     result = await calc.get_top_queries_by_time(limit=3)
 
-    # Check that the result contains the installation instructions
-    assert "extension is required to report" in result
-    assert "CREATE EXTENSION" in result
+    assert "pg_stat_statements" in result
+    assert "database administrator" in result
+    assert "shared_preload_libraries" in result
+    assert "CREATE EXTENSION" not in result
+    assert await calc.get_top_resource_queries() == result
 
     # Verify that execute_query was not called (since extension is not installed)
     mock_pg13_driver.execute_query.assert_not_called()

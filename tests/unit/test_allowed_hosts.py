@@ -91,7 +91,7 @@ async def test_default_transport_allowlist():
         ("127.0.0.1:8000", 200),
         ("[::1]:8000", 200),
         ("localhost", 421),
-        ("LOCALHOST:8000", 421),
+        ("LOCALHOST:8000", 200),  # MCP 2.4 compares hostnames case-insensitively.
         ("host.docker.internal:8000", 421),
         ("evil.example.com:8000", 421),
         ("0.0.0.0:8000", 421),

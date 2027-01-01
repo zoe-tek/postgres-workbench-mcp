@@ -164,7 +164,7 @@ async def test_extension_not_available(local_sql_driver):
         async def mock_check(*args, **kwargs):
             return ExtensionStatus(
                 is_installed=False,
-                is_available=True,
+                is_available=False,
                 name=PG_STAT_STATEMENTS,
                 message="Extension not installed",
                 default_version=None,
@@ -177,6 +177,6 @@ async def test_extension_not_available(local_sql_driver):
         # Run the test
         result = await calc.get_top_queries_by_time()
 
-        # Check that we get installation instructions
-        assert "not currently installed" in result
-        assert "CREATE EXTENSION" in result
+        assert "not available on this PostgreSQL server" in result
+        assert "database administrator" in result
+        assert "CREATE EXTENSION" not in result

@@ -77,8 +77,10 @@ class IndexRecommendation:
     def __hash__(self) -> int:
         return self._definition.__hash__()
 
-    def __eq__(self, other: Any) -> bool:
-        return self._definition.__eq__(other.index_config)
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, IndexRecommendation):
+            return NotImplemented
+        return self._definition == other.index_definition
 
     def __str__(self) -> str:
         return self._definition.__str__() + f" (estimated_size_bytes: {self.estimated_size_bytes})"
@@ -165,10 +167,11 @@ class IndexTuningBase(ABC):
         :param sql_driver: Database access
         """
         self.sql_driver = sql_driver
+        self.budget_mb = -1
 
         # Add memoization caches
         self.cost_cache: dict[frozenset[IndexDefinition], float] = {}
-        self._size_estimate_cache: dict[tuple[str, frozenset[str]], int] = {}
+        self._size_estimate_cache: dict[IndexDefinition, int] = {}
         self._table_size_cache = {}
         self._estimate_table_size_cache = {}
         self._explain_plans_cache = {}
@@ -212,15 +215,20 @@ class IndexTuningBase(ABC):
         self._analysis_start_time = time.time()
         self._dta_traces = []  # Reset traces at start of analysis
 
-        # Clear the cache at the beginning of each analysis
-        self._size_estimate_cache = {}
+        # Costs are keyed by configuration, not workload weights. Plans and
+        # relation statistics can also change between calls on a reused advisor.
+        self.cost_cache.clear()
+        self._explain_plans_cache.clear()
+        self._table_size_cache.clear()
+        self._size_estimate_cache.clear()
 
+        previous_budget = self.budget_mb
         if max_index_size_mb > 0:
             self.budget_mb = max_index_size_mb
 
         session = IndexTuningResult(
             session_id=session_id,
-            budget_mb=max_index_size_mb,
+            budget_mb=self.budget_mb,
         )
 
         try:
@@ -287,6 +295,8 @@ class IndexTuningBase(ABC):
         except Exception as e:
             logger.error(f"Error in workload analysis: {e}", exc_info=True)
             session.error = f"Error in workload analysis: {e}"
+        finally:
+            self.budget_mb = previous_budget
 
         session.dta_traces = self._dta_traces
         return session
@@ -502,25 +512,28 @@ class IndexTuningBase(ABC):
             raise ValueError("Error evaluating configuration") from e
 
     async def _estimate_index_size(self, table: str, columns: list[str]) -> int:
-        # Create a hashable key for the cache
-        cache_key = (table, frozenset(columns))
+        cache_key = IndexDefinition(table, tuple(columns))
 
         # Check if we already have a cached result
         if cache_key in self._size_estimate_cache:
             return self._size_estimate_cache[cache_key]
 
         try:
-            # Use parameterized query instead of f-string for security
+            # Only use complete statistics from the visible relation. Distinct
+            # counts (including negative fractions) are not indexed row counts.
             stats_query = """
-            SELECT COALESCE(SUM(avg_width), 0) AS total_width,
-                   COALESCE(SUM(n_distinct), 0) AS total_distinct
-            FROM pg_stats
-            WHERE tablename = {} AND attname = ANY({})
+            SELECT c.reltuples::bigint AS row_count, sum(s.avg_width) AS total_width,
+                   current_setting('block_size')::integer AS block_size
+            FROM pg_catalog.pg_class c
+            JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+            JOIN pg_catalog.pg_stats s ON s.schemaname = n.nspname AND s.tablename = c.relname
+            WHERE c.relname = {} AND pg_table_is_visible(c.oid) AND NOT s.inherited AND s.attname = ANY({})
+            GROUP BY c.oid, c.reltuples HAVING count(s.avg_width) = {}
             """
             result = await SafeSqlDriver.execute_param_query(
                 self.sql_driver,
                 stats_query,
-                [table, columns],
+                [table, columns, len(columns)],
             )
             if result and result[0].cells:
                 size_estimate = self._estimate_index_size_internal(dict(result[0].cells))
@@ -528,17 +541,26 @@ class IndexTuningBase(ABC):
                 # Cache the result
                 self._size_estimate_cache[cache_key] = size_estimate
                 return size_estimate
-            return 0
         except Exception as e:
             raise ValueError("Error estimating index size") from e
+        raise ValueError("Index size unavailable: missing column statistics; ANALYZE the table before retrying")
 
     def _estimate_index_size_internal(self, stats: dict[str, Any]) -> int:
-        width = (stats["total_width"] or 0) + 8  # 8 bytes for the heap TID
-        ndistinct = stats["total_distinct"] or 1.0
-        ndistinct = ndistinct if ndistinct > 0 else 1.0
-        # simplistic formula
-        size_estimate = int(width * ndistinct * 2.0)
-        return size_estimate
+        """Approximate a newly built B-tree without assuming deduplication."""
+        rows, width, block = stats["row_count"], stats["total_width"], stats["block_size"]
+        if rows < 0 or width <= 0 or block <= 40:
+            raise ValueError("Invalid B-tree sizing statistics")
+        # 8-byte index tuple header, 8-byte alignment and a 4-byte line pointer.
+        entry = ((width + 8 + 7) // 8) * 8 + 4
+        # Allow for page header and special space, 90% leaf / 70% internal fill.
+        leaf_capacity = max(1, (block - 40) * 90 // (100 * entry))
+        fanout = max(2, (block - 40) * 70 // (100 * entry))
+        level = max(1, (rows + leaf_capacity - 1) // leaf_capacity)
+        pages = 1 + level  # metapage and at least one leaf
+        while level > 1:
+            level = (level + fanout - 1) // fanout
+            pages += level
+        return pages * block
 
     async def _format_recommendations(
         self, query_weights: list[tuple[str, SelectStmt, float]], best_config: tuple[set[IndexRecommendation], float]

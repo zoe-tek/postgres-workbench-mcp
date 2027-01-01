@@ -45,7 +45,7 @@ class DatabaseTuningAdvisor(IndexTuningBase):
         :param max_index_width: Maximum columns in an index
         :param min_column_usage: skip columns that appear in fewer than X queries
         :param seed_columns_count: how many top single-column indexes to pick as seeds
-        :param pareto_alpha: stop when relative improvement falls below this threshold
+        :param pareto_alpha: weight of log storage in the objective; higher values penalize space more
         :param min_time_improvement: stop when relative improvement falls below this threshold
         """
         super().__init__(sql_driver)
@@ -104,22 +104,13 @@ class DatabaseTuningAdvisor(IndexTuningBase):
 
             self.dta_trace("Evaluating seed:")
             current_cost = await self._evaluate_configuration_cost(query_weights, frozenset(seed))
-            candidate_indexes = set(
-                {
-                    IndexRecommendation(
-                        c.table,
-                        tuple(c.columns),
-                        c.using,
-                    )
-                    for c in all_candidates
-                }
-            )
+            candidate_indexes = set(all_candidates)
             final_indexes, final_cost = await self._enumerate_greedy(query_weights, seed.copy(), current_cost, candidate_indexes - seed)
 
             if final_cost < best_config[1]:
                 best_config = (final_indexes, final_cost)
 
-        # Sort recs by benefit desc
+        # The selected configuration is a set, not a priority ranking.
         return best_config
 
     async def generate_candidates(self, workload: list[tuple[str, SelectStmt, float]], existing_defs: set[str]) -> list[IndexRecommendation]:
@@ -173,24 +164,36 @@ class DatabaseTuningAdvisor(IndexTuningBase):
         self.dta_trace(f"Filtered to {len(filtered_candidates)} after removing existing indexes.")
         self.dta_trace(f"Filtered to {len(condition_filtered1)} after removing unused columns.")
         self.dta_trace(f"Filtered to {len(condition_filtered)} after removing long text columns.")
-        # Batch create hypothetical indexes and read sizes in one checkout so
-        # pool reset cannot drop HypoPG state between statements (issue #203).
-        if len(condition_filtered) > 0:
-            query = "SELECT hypopg_create_index({});" * len(condition_filtered)
-            query += "SELECT index_name, hypopg_relation_size(indexrelid) as index_size FROM hypopg_list_indexes;"
-            result = await SafeSqlDriver.execute_param_query(
-                self.sql_driver,
-                query,
-                [idx.definition for idx in condition_filtered],
-            )
-            if result is not None:
-                index_map = {r.cells["index_name"]: r.cells["index_size"] for r in result}
-                for idx in condition_filtered:
-                    if idx.name in index_map:
-                        idx.estimated_size_bytes = index_map[idx.name]
-
-            await self.sql_driver.execute_query("SELECT hypopg_reset();")
+        if condition_filtered:
+            await self._size_candidates(condition_filtered)
         return condition_filtered
+
+    async def _size_candidates(self, candidates: list[IndexRecommendation]) -> None:
+        # HypoPG generates its own names. Carry the input position through the
+        # batch and size each returned OID on the same checkout (issue #203).
+        values = "({}, {})" + ", ({}, {})" * (len(candidates) - 1)
+        query = (
+            "SELECT hypopg_reset(); SELECT candidate_id, hypopg_relation_size(indexrelid) AS index_size "
+            "FROM (VALUES " + values + ") AS candidates(candidate_id, ddl) CROSS JOIN LATERAL hypopg_create_index(ddl)"
+        )
+        params = [value for i, candidate in enumerate(candidates) for value in (i, candidate.definition)]
+        try:
+            result = await SafeSqlDriver.execute_param_query(self.sql_driver, query, params)
+        finally:
+            await self.sql_driver.execute_query("SELECT hypopg_reset();")
+
+        sizes: dict[int, int | None] = {}
+        for row in result or []:
+            position = row.cells.get("candidate_id")
+            size = row.cells.get("index_size")
+            if type(position) is int and 0 <= position < len(candidates):
+                # Ambiguous rows and missing or invalid sizes use the stats fallback.
+                sizes[position] = size if position not in sizes and type(size) is int and size > 0 else None
+        for i, candidate in enumerate(candidates):
+            size = sizes.get(i)
+            if size is not None:
+                self._size_estimate_cache[candidate.index_definition] = size
+            candidate.estimated_size_bytes = await self._estimate_index_size(candidate.table, list(candidate.columns))
 
     async def _enumerate_greedy(
         self,
@@ -204,14 +207,14 @@ class DatabaseTuningAdvisor(IndexTuningBase):
         - Cost: Size of base relation plus size of indexes (in bytes)
         - Benefit: Inverse of query execution time (1/time)
         - Objective function: log(time) + alpha * log(space)
-        - We want to minimize this function, with alpha=2 for 2x emphasis on performance
+        - Require a lower objective, then prefer the largest cost reduction, breaking ties by objective
         - Primary stopping criterion: minimum relative time improvement threshold
         """
         import math
 
         # Parameters
         alpha = self.pareto_alpha
-        min_time_improvement = self.min_time_improvement  # 5% default
+        min_time_improvement = self.min_time_improvement
 
         self.dta_trace("\n[GREEDY SEARCH] Starting enumeration")
         self.dta_trace(f"  - Parameters: alpha={alpha}, min_time_improvement={min_time_improvement}")

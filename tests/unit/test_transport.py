@@ -21,11 +21,13 @@ async def test_transport_argument_parsing(transport):
 
         with (
             patch("postgres_mcp.server.db_connection.pool_connect", AsyncMock()),
+            patch("postgres_mcp.server.db_connection.close", AsyncMock()) as close,
             patch("postgres_mcp.server.mcp.run_stdio_async", AsyncMock()) as mock_stdio,
             patch("postgres_mcp.server.run_sse", AsyncMock()) as mock_sse,
             patch("postgres_mcp.server.run_streamable_http", AsyncMock()) as mock_http,
         ):
             await main()
+            close.assert_awaited_once_with()
 
             # Verify the correct transport method was called
             if transport == "stdio":
@@ -127,3 +129,18 @@ async def test_default_transport_is_stdio():
             mock_http.assert_not_called()
     finally:
         sys.argv = original_argv
+
+
+@pytest.mark.asyncio
+async def test_stdio_failure_closes_pool(monkeypatch):
+    from postgres_mcp import server
+
+    monkeypatch.setattr(sys, "argv", ["postgres_mcp", "postgresql://localhost/db"])
+    monkeypatch.setattr(server.db_connection, "pool_connect", AsyncMock())
+    close = AsyncMock()
+    monkeypatch.setattr(server.db_connection, "close", close)
+    monkeypatch.setattr(server.mcp, "run_stdio_async", AsyncMock(side_effect=RuntimeError("transport failed")))
+
+    with pytest.raises(RuntimeError, match="transport failed"):
+        await server.main()
+    close.assert_awaited_once_with()
