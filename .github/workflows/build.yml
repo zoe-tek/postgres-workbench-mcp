@@ -1,5 +1,7 @@
 name: Postgres MCP CI
 
+permissions: {}
+
 # Fast tier (PRs and pushes to main): Postgres 15 and 19, without the slow DTA
 # (index advisor) integration tests.
 # Full tier (all five versions, including DTA): version tags, manual run, and a
@@ -17,12 +19,8 @@ on:
       - "release/**"
     tags:
       - "v*"
-    paths-ignore:
-      - "**/README.md"
   pull_request:
-    types: [opened, synchronize, reopened]
-    paths-ignore:
-      - "**/README.md"
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
   schedule:
     - cron: "17 5 * * *"
@@ -42,6 +40,7 @@ jobs:
       contents: read
     outputs:
       run: ${{ steps.plan.outputs.run }}
+      covered_sha: ${{ steps.plan.outputs.covered_sha }}
       versions: ${{ steps.plan.outputs.versions }}
       mark_expr: ${{ steps.plan.outputs.mark_expr }}
     steps:
@@ -67,6 +66,7 @@ jobs:
                 || echo 0)
               if [ "${covered:-0}" -gt 0 ]; then
                 echo "Commit $SHA already passed a full run; skipping the daily full run."
+                echo "covered_sha=$SHA" >> "$GITHUB_OUTPUT"
                 run=false
               fi
               ;;
@@ -81,6 +81,8 @@ jobs:
           echo "mark_expr=$mark_expr" >> "$GITHUB_OUTPUT"
 
   lint:
+    permissions:
+      contents: read
     needs: plan
     if: needs.plan.outputs.run == 'true'
     runs-on: ubuntu-latest
@@ -88,6 +90,8 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up Python
         uses: actions/setup-python@v7.1.0
@@ -114,6 +118,8 @@ jobs:
         run: uv run pyright
 
   test:
+    permissions:
+      contents: read
     needs: plan
     if: needs.plan.outputs.run == 'true'
     runs-on: ubuntu-latest
@@ -126,6 +132,8 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up Python
         uses: actions/setup-python@v7.1.0
@@ -174,6 +182,7 @@ jobs:
   # Single stable required check: passes only if lint and every test job passed
   # (or the daily run was deliberately skipped because the commit already passed).
   postgres-mcp-ci:
+    permissions: {}
     needs: [plan, lint, test]
     if: always()
     runs-on: ubuntu-latest
@@ -183,13 +192,22 @@ jobs:
         env:
           PLAN: ${{ needs.plan.result }}
           RUN: ${{ needs.plan.outputs.run }}
+          COVERED_SHA: ${{ needs.plan.outputs.covered_sha }}
           LINT: ${{ needs.lint.result }}
           TEST: ${{ needs.test.result }}
         run: |
           echo "plan=$PLAN run=$RUN lint=$LINT test=$TEST"
           if [ "$PLAN" != "success" ]; then echo "plan job did not succeed"; exit 1; fi
-          if [ "$RUN" = "false" ]; then echo "Run skipped: this commit already passed a full run."; exit 0; fi
-          if [ "$LINT" != "success" ] || [ "$TEST" != "success" ]; then echo "lint or test did not succeed"; exit 1; fi
+          if [[ "$RUN" == true && "$LINT" == success && "$TEST" == success ]]; then
+            exit 0
+          fi
+          if [[ "$GITHUB_EVENT_NAME" == schedule && "$RUN" == false && -n "$COVERED_SHA" &&
+                "$COVERED_SHA" == "$GITHUB_SHA" && "$LINT" == skipped && "$TEST" == skipped ]]; then
+            echo "Scheduled run skipped: this commit already passed a full run."
+            exit 0
+          fi
+          echo "Unexpected plan output or unsuccessful lint/test jobs."
+          exit 1
 
   release:
     needs: [plan, postgres-mcp-ci]
