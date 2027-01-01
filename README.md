@@ -726,6 +726,8 @@ Contributors and AI agents should read the [product specification](SPEC.md) firs
 
 ### Release verification and publication
 
+Pull requests, including README-only changes, and pushes to `main` run lint and the fast PostgreSQL 15 and 19 tests without the slow index advisor suite. The `postgres-mcp-ci` check reports their combined result. Marking a draft ready for review runs these checks again.
+
 A push to a `release/**` branch rehearses the release using PostgreSQL 15, 16, 17, 18, and 19, including the index advisor tests. A manual CI run also performs this rehearsal. After lint, the dependency audit, and the full matrix succeed, CI builds a wheel and source distribution and tests the wheel in a fresh environment. Native amd64 and arm64 jobs each build one image, run the Docker integration tests against its digest, scan it, and retain a CycloneDX SBOM and vulnerability report. The rehearsal assembles the multi-platform index in a temporary registry. The resulting OCI archive, index, checksums, and Python distributions are available as workflow artifacts.
 
 Only a pushed version tag matching `pyproject.toml` (for example, `v0.5.0rc2` for package version `0.5.0rc2`) enables public promotion. The same run copies the verified index to GHCR, checks its digest, then uploads the checksummed distributions to PyPI. Before the first public tag, configure the PyPI trusted publisher for repository `zoe-tek/postgres-workbench-mcp`, workflow `build.yml`, and GitHub environment `pypi`. GHCR and PyPI publish separately. If PyPI fails after the image is published, rerun the failed job on that workflow run to use the retained distributions.
