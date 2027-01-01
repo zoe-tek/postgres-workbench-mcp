@@ -195,7 +195,7 @@ postgres-mcp [DATABASE_URL] [--access-mode MODE] [--transport TRANSPORT] [host/p
 - `IF-2` Startup fails if no connection URI is given. If the database is unreachable at startup, the server still starts, logs a warning, and retries on later tool calls. Tool calls made while disconnected return a clear error.
 - `IF-3` The server exits cleanly on `SIGINT` and `SIGTERM`, and on stdio when the client closes the stream. It closes its database connections on exit.
 - `IF-4` On stdio, nothing but MCP protocol messages is written to standard output. Logs go to standard error.
-- `IF-5` HTTP transports bind to loopback by default and check the `Host` header of every request; `--allowed-hosts` adds accepted names. They have no authentication. Binding elsewhere is an explicit operator choice: the server logs a warning at startup and the documentation says what the operator must add.
+- `IF-5` HTTP transports bind to loopback by default and check the `Host` header of every request; `--allowed-hosts` adds accepted names. They accept an optional shared bearer token or OAuth JWT authentication. Without either option they allow unauthenticated access. Binding elsewhere without authentication is an explicit operator choice: the server logs a warning at startup and the documentation says what the operator must add.
 
 ### Distribution
 

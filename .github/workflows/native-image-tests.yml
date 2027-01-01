@@ -31,4 +31,15 @@ jobs:
         env:
           PG_TEST_STRICT: "1"
           EXPECTED_IMAGE_ARCH: ${{ matrix.architecture }}
-        run: uv run --locked pytest -q tests/integration/test_docker_image.py
+        run: uv run --locked pytest -q tests/integration/test_docker_image.py --junitxml=pytest-results.xml
+      - name: Summarize native image tests
+        if: ${{ !cancelled() && hashFiles('pytest-results.xml') != '' }}
+        run: python3 .github/pytest_summary.py >> "$GITHUB_STEP_SUMMARY"
+      - name: Retain native image test results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: pytest-native-${{ matrix.architecture }}
+          path: pytest-results.xml
+          if-no-files-found: error
+          retention-days: 14

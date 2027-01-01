@@ -1,6 +1,6 @@
 """Startup warning for network transports listening beyond loopback.
 
-The sse and streamable-http transports have no authentication, so anyone who
+The sse and streamable-http transports default to no authentication, so anyone who
 can reach the listening port can call every tool, including execute_sql.
 """
 

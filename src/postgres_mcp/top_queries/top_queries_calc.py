@@ -7,27 +7,21 @@ from typing import cast
 
 from ..sql import SafeSqlDriver
 from ..sql import SqlDriver
+from ..sql.extension_utils import ExtensionStatus
 from ..sql.extension_utils import check_extension
 from ..sql.extension_utils import get_postgres_version
+from ..sql.extension_utils import missing_extension_message
 
 logger = logging.getLogger(__name__)
 
 PG_STAT_STATEMENTS = "pg_stat_statements"
 
-install_pg_stat_statements_message = (
-    "The pg_stat_statements extension is required to "
-    "report slow queries, but it is not currently "
-    "installed.\n\n"
-    "You can install it by running: "
-    "`CREATE EXTENSION pg_stat_statements;`\n\n"
-    "**What does it do?** It records statistics (like "
-    "execution time, number of calls, rows returned) for "
-    "every query executed against the database.\n\n"
-    "**Is it safe?** Installing 'pg_stat_statements' is "
-    "generally safe and a standard practice for performance "
-    "monitoring. It adds overhead by tracking statistics, "
-    "but this is usually negligible unless under extreme load."
-)
+
+def _missing_statistics_message(status: ExtensionStatus) -> str:
+    return (
+        f"Top query reports require pg_stat_statements. {missing_extension_message(status)} "
+        "The administrator should also verify that pg_stat_statements is loaded via shared_preload_libraries."
+    )
 
 
 @dataclass
@@ -106,8 +100,7 @@ class TopQueriesCalc:
 
             if not extension_status.is_installed:
                 logger.warning(f"Extension {PG_STAT_STATEMENTS} is not installed")
-                # Return installation instructions if the extension is not installed
-                return install_pg_stat_statements_message
+                return _missing_statistics_message(extension_status)
 
             # Get version-appropriate column names
             pg_version = await get_postgres_version(self.sql_driver)
@@ -173,8 +166,7 @@ class TopQueriesCalc:
 
             if not extension_status.is_installed:
                 logger.warning(f"Extension {PG_STAT_STATEMENTS} is not installed")
-                # Return installation instructions if the extension is not installed
-                return install_pg_stat_statements_message
+                return _missing_statistics_message(extension_status)
 
             # Get version-appropriate column names
             pg_version = await get_postgres_version(self.sql_driver)
