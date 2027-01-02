@@ -1,5 +1,16 @@
 # Release notes
 
+## 0.5.0
+
+Postgres Workbench MCP 0.5.0 supports Python 3.12 or later and PostgreSQL 15–19. Both `postgres-workbench-mcp` and `postgres-mcp` remain available.
+
+- Configure optional bearer token or OAuth authentication for SSE and Streamable HTTP. Authentication is off by default. Use TLS and a dedicated least-privilege database role: HTTP clients share that role.
+- The index advisor now isolates successive analyses and uses consistent storage estimates for scoring, admission and reporting. Missing statistics may require `ANALYZE`. Estimated index sizes are not physical limits.
+- Sequence checks handle quoted identifiers and report incomplete access. Extension diagnostics distinguish unavailable extensions from those not installed in the current database.
+- Release builds test the wheel and both native container architectures. A checksum manifest connects the Python packages and image archive to the release run.
+
+Start with a disposable database. Restricted mode remains the default; see the limitation under 0.4.1. For rollback, restore the previous verified package or image and its matching configuration behind the existing access controls. Verify connectivity and authentication before reopening access.
+
 ## 0.5.0rc3
 
 This evaluation candidate keeps the RC2 application and dependencies unchanged. CI now checks documentation-only changes, restricts token permissions and pins external actions. Release builds produce a checksum manifest, with separate review gates before registry publication. Use the new candidate checksums; the packaged documentation and source archive have changed.
