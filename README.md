@@ -440,6 +440,10 @@ Postgres Workbench MCP Tools:
 | `analyze_db_health` | Performs comprehensive health checks including: buffer cache hit rates, connection health, constraint validation, index health (duplicate/unused/invalid), sequence limits, and vacuum health. |
 
 
+`explain_query` accepts one SQL statement. Pass each SELECT separately to `analyze_query_indexes`. Top-query rankings, resource shares and workload recommendations use the connected database only. This filter does not restrict what the database role can read through `execute_sql`.
+
+Restricted mode checks qualified references against the PostgreSQL function catalog. This can add a read-only lookup and reject real columns whose names match functions. Where unambiguous, select such a column without a qualifier. Use a least-privilege role and trusted schemas; SQL validation does not replace database permissions.
+
 ## Related Projects
 
 **Postgres MCP Servers**
@@ -578,7 +582,7 @@ Instead of using heuristics to explore possible index configurations, we provide
 We then use `hypopg` to predict performance with the proposed indexes, then feed those results back into the LLM to produce a new set of suggestions.
 We repeat this process until multiple rounds of iteration produce no further improvements.
 
-Index optimization by LLM is has advantages when the index search space is large, or when indexes with many columns need to be considered.
+The optional LLM advisor requests `gpt-5.4-mini`. Check that your configured endpoint supports this model before opting in.
 Like traditional search-based approaches, it relies on the accuracy of the `hypopg` performance predictions.
 
 Both index tools default to `method="dta"`, which uses PostgreSQL and HypoPG locally. This works with a local model in Codex. To allow the experimental advisor, start the MCP server with `--enable-llm-advisor` and supply `OPENAI_API_KEY` to the server. Only calls that explicitly request `method="llm"` then send SQL text, query plans, index definitions and tuning history to the server’s configured OpenAI endpoint. SQL text and plans can contain sensitive values. The advisor uses its own connection independently of the model selected in Codex.

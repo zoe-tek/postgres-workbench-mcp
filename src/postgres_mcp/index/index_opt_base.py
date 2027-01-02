@@ -343,13 +343,14 @@ class IndexTuningBase(ABC):
             if not query_text:
                 logger.debug("Skipping empty query")
                 continue
-            query_text = query_text.strip().lower()
+            # Quoted identifiers and string literals are case-sensitive.
+            query_text = query_text.strip()
 
             # Replace parameter placeholders with dummy values
             query_text = await self._sql_bind_params.replace_parameters(query_text)
 
             parsed = parse_sql(query_text)
-            if not parsed:
+            if len(parsed) != 1:
                 logger.debug(f"Skipping non-parseable query: {query_text[:50]}...")
                 continue
             stmt = parsed[0].stmt
@@ -431,7 +432,8 @@ class IndexTuningBase(ABC):
         query = """
         SELECT queryid, query, calls, total_exec_time/calls as avg_exec_time
         FROM pg_stat_statements
-        WHERE calls >= {}
+        WHERE dbid = (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database())
+        AND calls >= {}
         AND total_exec_time/calls >= {}
         ORDER BY total_exec_time DESC
         LIMIT {}

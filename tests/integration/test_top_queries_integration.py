@@ -1,9 +1,12 @@
 import logging
 
+import psycopg
 import pytest
 import pytest_asyncio
 from utils import skip_or_fail
 
+from postgres_mcp.index.dta_calc import DatabaseTuningAdvisor
+from postgres_mcp.sql import SafeSqlDriver
 from postgres_mcp.sql import SqlDriver
 from postgres_mcp.top_queries import PG_STAT_STATEMENTS
 from postgres_mcp.top_queries import TopQueriesCalc
@@ -26,6 +29,28 @@ async def local_sql_driver(test_postgres_connection_string):
         # Cleanup
         if hasattr(driver, "conn") and driver.conn is not None:
             await driver.conn.close()
+
+
+@pytest.mark.asyncio
+async def test_current_database_workload(local_sql_driver, test_postgres_connection_string):
+    dsn, _ = test_postgres_connection_string
+    await local_sql_driver.execute_query("CREATE EXTENSION IF NOT EXISTS pg_stat_statements")
+    # Both databases belong to the same disposable PostgreSQL fixture.
+    async with await psycopg.AsyncConnection.connect(dsn, dbname="postgres", autocommit=True) as other:
+        await other.execute("SELECT count(*) AS wb_other_database FROM pg_catalog.pg_class")
+    await local_sql_driver.execute_query("SELECT count(*) AS wb_local_database FROM pg_catalog.pg_attribute")
+    observed = await local_sql_driver.execute_query("SELECT query FROM pg_stat_statements WHERE query LIKE 'SELECT count(*) AS wb_%'")
+    assert observed and any("wb_other_database" in row.cells["query"] for row in observed)
+    for driver in (local_sql_driver, SafeSqlDriver(local_sql_driver)):
+        calc = TopQueriesCalc(driver)
+        results = [
+            await calc.get_top_queries_by_time(limit=10000),
+            await calc.get_top_resource_queries(frac_threshold=0.0),
+            str(await DatabaseTuningAdvisor(driver)._get_query_stats_direct(1, 0, 10000)),  # pyright: ignore[reportPrivateUsage]
+        ]
+        for result in results:
+            assert "wb_local_database" in result
+            assert "wb_other_database" not in result
 
 
 async def setup_test_data(sql_driver):

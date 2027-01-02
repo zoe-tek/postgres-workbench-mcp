@@ -51,6 +51,10 @@ def _is_probe(query: str) -> bool:
 def _driver(probe):
     async def execute_query(query, params=None, force_readonly=False):
         if _is_probe(query):
+            if "pg_catalog.pg_type" in query:
+                assert params is not None
+                row_names, scalar_names = params
+                return await probe([*scalar_names, *(name for name in row_names if name == "row_label")])
             return await probe((params or [[]])[0])
         return []
 
@@ -60,7 +64,7 @@ def _driver(probe):
 
 
 async def _catalog(names):
-    return [SqlDriver.RowResult(cells={"proname": name}) for name in names if name in CATALOG_FUNCTIONS]
+    return [SqlDriver.RowResult(cells={"proname": name}) for name in names if name in CATALOG_FUNCTIONS or name == "row_label"]
 
 
 @pytest.fixture
@@ -168,7 +172,6 @@ async def test_ordinary_field_and_column_references_still_run(mock_sql_driver, q
         "SELECT (x).lower FROM t",
         "SELECT (arr)[1] FROM t",
         "SELECT (x).* FROM t",
-        "SELECT t.path FROM t",
         "SELECT f.* FROM generate_series(1, 2) f",
     ],
 )
@@ -176,6 +179,18 @@ async def test_allowed_or_nameless_reference_needs_no_probe(mock_sql_driver, que
     driver = SafeSqlDriver(mock_sql_driver)
     await driver.execute_query(query)
     mock_sql_driver.execute_query.assert_awaited_once_with("/* crystaldba */ " + query, params=None, force_readonly=True)
+
+
+@pytest.mark.asyncio
+async def test_table_aliases_check_row_functions_but_allow_scalar_name_collisions(mock_sql_driver):
+    driver = SafeSqlDriver(mock_sql_driver)
+    with pytest.raises(ValueError, match="row_label"):
+        await driver.execute_query("SELECT t.row_label FROM items t")
+    assert not _executed_user_queries(mock_sql_driver)
+    probe = mock_sql_driver.execute_query.await_args_list[0]
+    assert probe.kwargs == {"params": [["row_label"], []], "force_readonly": True}
+    await driver.execute_query("WITH w AS (SELECT path, id FROM items) SELECT w.path FROM w JOIN items i ON w.id = i.id")
+    assert len(_executed_user_queries(mock_sql_driver)) == 1
 
 
 @pytest.mark.asyncio

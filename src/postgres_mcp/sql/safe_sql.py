@@ -100,7 +100,7 @@ class _ImplicitCalls:
     qualified_columns: set[str] = field(default_factory=set)
     has_function_in_from: bool = False
 
-    def names(self) -> set[str]:
+    def scalar_names(self) -> set[str]:
         # Any function in FROM makes every qualified column a possible call. This over-approximates
         # alias scoping (nested, LATERAL and correlated references, implicit aliases) on purpose.
         if self.has_function_in_from:
@@ -992,7 +992,7 @@ class SafeSqlDriver(SqlDriver):
             for item in value:
                 self._validate_children(item, calls)
 
-    def _validate(self, query: str) -> set[str]:
+    def _validate(self, query: str) -> _ImplicitCalls:
         """Validate query is safe to execute.
 
         Returns the names that PostgreSQL may call as functions without call syntax and that
@@ -1030,26 +1030,42 @@ class SafeSqlDriver(SqlDriver):
         except pglast.parser.ParseError as e:
             raise ValueError("Failed to parse SQL statement") from e
 
-        return calls.names()
+        return calls
 
-    async def _reject_implicit_function_calls(self, names: set[str]) -> None:
+    async def _reject_implicit_function_calls(self, calls: _ImplicitCalls) -> None:
         """Reject names from _validate that are functions outside ALLOWED_FUNCTIONS.
 
-        A name that pg_proc has in any schema is treated as a call. A name it does not have is a
-        real field, an error, or a type-name coercion (the same as an allowed cast). Names are
-        compared exactly, as PostgreSQL resolves them. If the lookup fails, the query is rejected.
+        Scalar expressions require checking every signature. Ordinary table aliases represent
+        rows, so only consider composite and polymorphic inputs for those names. Check every
+        schema and reject the query if the lookup fails.
         """
+        names = calls.scalar_names()
+        row_names = calls.qualified_columns - names
+        if not names and not row_names:
+            return
         # pglast truncates identifiers to 63 UTF-8 bytes; a server in another encoding truncates
         # its own bytes, so a truncated non-ASCII name (60-63 bytes) may not match. Fail closed.
-        unsure = sorted(n for n in names if not n.isascii() and len(n.encode()) >= 60)
+        unsure = sorted(n for n in names | row_names if not n.isascii() and len(n.encode()) >= 60)
         if unsure:
             raise ValueError(f"Name {', '.join(unsure)} is too long to check against the function catalog; query rejected")
         try:
-            rows = await self.sql_driver.execute_query(
-                "SELECT DISTINCT proname FROM pg_catalog.pg_proc WHERE proname = ANY(%s::name[])",
-                params=[sorted(names)],
-                force_readonly=True,
-            )
+            if row_names:
+                rows = await self.sql_driver.execute_query(
+                    """SELECT DISTINCT proname FROM pg_catalog.pg_proc p
+                       WHERE (p.proname = ANY(%s::name[]) AND EXISTS (
+                           SELECT 1 FROM pg_catalog.pg_type t
+                           WHERE t.oid IN (p.proargtypes[0], p.provariadic)
+                             AND t.typtype IN ('c', 'p', 'd')
+                       )) OR p.proname = ANY(%s::name[])""",
+                    params=[sorted(row_names), sorted(names)],
+                    force_readonly=True,
+                )
+            else:
+                rows = await self.sql_driver.execute_query(
+                    "SELECT DISTINCT proname FROM pg_catalog.pg_proc WHERE proname = ANY(%s::name[])",
+                    params=[sorted(names)],
+                    force_readonly=True,
+                )
         except Exception as e:
             raise ValueError("Could not check names against the function catalog; query rejected") from e
         if rows is None:
@@ -1071,14 +1087,13 @@ class SafeSqlDriver(SqlDriver):
         force_readonly: bool = True,  # do not use value passed in
     ) -> Optional[list[SqlDriver.RowResult]]:  # noqa: UP007
         """Execute a query after validating it is safe"""
-        names = self._validate(query)
+        calls = self._validate(query)
 
         # NOTE: Always force readonly=True in SafeSqlDriver regardless of what was passed
         if self.timeout:
             try:
                 async with asyncio.timeout(self.timeout):
-                    if names:
-                        await self._reject_implicit_function_calls(names)
+                    await self._reject_implicit_function_calls(calls)
                     return await self.sql_driver.execute_query(
                         f"/* crystaldba */ {query}",
                         params=params,
@@ -1094,8 +1109,7 @@ class SafeSqlDriver(SqlDriver):
                 logger.error(f"Error executing query: {e}")
                 raise
         else:
-            if names:
-                await self._reject_implicit_function_calls(names)
+            await self._reject_implicit_function_calls(calls)
             return await self.sql_driver.execute_query(
                 f"/* crystaldba */ {query}",
                 params=params,

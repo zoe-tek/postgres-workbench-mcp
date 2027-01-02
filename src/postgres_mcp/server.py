@@ -16,6 +16,9 @@ import mcp.types as types
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
+from pglast import parse_sql
+from pglast.ast import SelectStmt
+from pglast.parser import ParseError
 from pydantic import Field
 from pydantic import validate_call
 
@@ -241,12 +244,21 @@ async def get_object_details(
             con_rows = await SafeSqlDriver.execute_param_query(
                 sql_driver,
                 """
-                SELECT tc.constraint_name, tc.constraint_type, kcu.column_name
-                FROM information_schema.table_constraints AS tc
-                LEFT JOIN information_schema.key_column_usage AS kcu
-                  ON tc.constraint_name = kcu.constraint_name
-                 AND tc.table_schema = kcu.table_schema
-                WHERE tc.table_schema = {} AND tc.table_name = {}
+                SELECT c.conname AS constraint_name,
+                       CASE c.contype WHEN 'p' THEN 'PRIMARY KEY' WHEN 'u' THEN 'UNIQUE'
+                            WHEN 'f' THEN 'FOREIGN KEY' WHEN 'x' THEN 'EXCLUDE'
+                            ELSE 'CHECK' END AS constraint_type,
+                       a.attname AS column_name
+                FROM pg_catalog.pg_constraint c
+                JOIN pg_catalog.pg_class r ON r.oid = c.conrelid
+                JOIN pg_catalog.pg_namespace n ON n.oid = r.relnamespace
+                LEFT JOIN LATERAL unnest(c.conkey) WITH ORDINALITY AS k(num, pos) ON true
+                LEFT JOIN pg_catalog.pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = k.num
+                WHERE n.nspname = {} AND r.relname = {}
+                  AND c.contype IN ('p', 'u', 'f', 'c', 'n', 'x')
+                  AND (pg_has_role(r.relowner, 'USAGE') OR
+                       has_table_privilege(r.oid, 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER'))
+                ORDER BY c.conname, k.pos
                 """,
                 [schema_name, object_name],
             )
@@ -334,6 +346,16 @@ async def get_object_details(
         return format_error_response(str(e))
 
 
+def _single_statement(query: str, *, select_only: bool = False) -> bool:
+    if "\x00" in query:
+        return False
+    try:
+        statements = parse_sql(query)
+    except ParseError:
+        return False
+    return len(statements) == 1 and (not select_only or isinstance(statements[0].stmt, SelectStmt))
+
+
 @mcp.tool(
     description="Explains the execution plan for a SQL query, showing how the database will execute it and provides detailed cost estimates.",
     annotations=ToolAnnotations(
@@ -370,6 +392,8 @@ If there is no hypothetical index, you can pass an empty list.""",
         analyze: When True, actually runs the query for real statistics
         hypothetical_indexes: Optional list of indexes to simulate
     """
+    if not _single_statement(sql):
+        return format_error_response("Provide exactly one valid SQL statement to explain.")
     try:
         sql_driver = await get_sql_driver()
         explain_tool = ExplainPlanTool(sql_driver=sql_driver)
@@ -491,6 +515,8 @@ async def analyze_query_indexes(
         return format_error_response("Please provide a non-empty list of queries to analyze.")
     if len(queries) > MAX_NUM_INDEX_TUNING_QUERIES:
         return format_error_response(f"Please provide a list of up to {MAX_NUM_INDEX_TUNING_QUERIES} queries to analyze.")
+    if not all(_single_statement(query, select_only=True) for query in queries):
+        return format_error_response("Provide exactly one SELECT statement per query to analyze.")
 
     try:
         sql_driver = await get_sql_driver()

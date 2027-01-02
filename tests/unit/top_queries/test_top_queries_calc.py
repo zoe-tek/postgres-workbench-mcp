@@ -254,3 +254,17 @@ async def test_resource_queries_pg13(mock_pg13_driver, mock_extension_installed)
     assert "mean_exec_time" in call_args, "Should use mean_exec_time for PG13"
     # wal_bytes should be the actual column for PG13
     assert "wal_bytes" in call_args, "Should use wal_bytes column for PG13"
+
+
+@pytest.mark.asyncio
+async def test_workload_reads_filter_before_ranking(mock_pg13_driver, mock_extension_installed):
+    from postgres_mcp.index.dta_calc import DatabaseTuningAdvisor
+
+    calc = TopQueriesCalc(mock_pg13_driver)
+    await calc.get_top_queries_by_time()
+    await calc.get_top_resource_queries()
+    await DatabaseTuningAdvisor(mock_pg13_driver)._get_query_stats_direct()  # pyright: ignore[reportPrivateUsage]
+    reads = [" ".join(call.args[0].split()) for call in mock_pg13_driver.execute_query.await_args_list if "FROM pg_stat_statements" in call.args[0]]
+    assert len(reads) == 3
+    for query in reads:
+        assert "FROM pg_stat_statements WHERE dbid = (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database())" in query

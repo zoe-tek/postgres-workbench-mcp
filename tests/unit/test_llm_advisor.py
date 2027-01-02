@@ -2,8 +2,11 @@ from unittest.mock import AsyncMock
 from unittest.mock import MagicMock
 
 import pytest
+from pglast import parse_sql
+from pglast.ast import SelectStmt
 
 from postgres_mcp import server
+from postgres_mcp.index import llm_opt
 from postgres_mcp.index.llm_opt import Index
 from postgres_mcp.index.llm_opt import LLMOptimizerTool
 
@@ -31,6 +34,27 @@ async def test_llm_advisor_opt_in(monkeypatch, tool, arguments):
     llm.assert_not_called()
     await tool(**arguments, method="llm")
     llm.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_model_request_without_external_calls(monkeypatch):
+    advisor = LLMOptimizerTool(AsyncMock())
+    client = MagicMock()
+    create = client.chat.completions.create
+    create.return_value.alternatives = []
+    monkeypatch.setattr(llm_opt, "OpenAI", MagicMock())
+    monkeypatch.setattr(llm_opt.instructor, "from_openai", MagicMock(return_value=client))
+    monkeypatch.setattr(llm_opt.ExplainPlanTool, "explain", AsyncMock(return_value=MagicMock(value={})))
+    monkeypatch.setattr(advisor, "_get_table_size", AsyncMock(return_value=1024))
+    monkeypatch.setattr(advisor, "_evaluate_configuration_cost", AsyncMock(return_value=10.0))
+    monkeypatch.setattr(advisor, "_extract_indexes_from_explain_plan_with_columns", AsyncMock(return_value=set()))
+    query = "SELECT id FROM orders"
+    stmt = parse_sql(query)[0].stmt
+    assert isinstance(stmt, SelectStmt)
+    await advisor._generate_recommendations([(query, stmt, 1.0)])  # pyright: ignore[reportPrivateUsage]
+    create.assert_called_once()
+    assert create.call_args.kwargs["model"] == "gpt-5.4-mini"
+    assert "temperature" not in create.call_args.kwargs
 
 
 class FormattingAdvisor(LLMOptimizerTool):
