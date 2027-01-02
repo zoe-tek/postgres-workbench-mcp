@@ -429,6 +429,7 @@ async def test_unusable_hypopg_size_uses_row_based_fallback(create_dta, async_sq
     async_sql_driver.execute_query.side_effect = [
         [MockCell({"candidate_id": 0, "index_size": size}) for size in sizes],
         [],
+        [],  # Restricted-mode catalog lookup for qualified statistics columns.
         [MockCell({"total_width": 65, "row_count": 30000, "block_size": 8192})],
     ]
     await create_dta._size_candidates([candidate])
@@ -437,7 +438,9 @@ async def test_unusable_hypopg_size_uses_row_based_fallback(create_dta, async_sq
     assert "reltuples" in query and "n_distinct" not in query
     assert candidate.estimated_size_bytes > 1024 * 1024
     assert await create_dta._estimate_index_size("items", ["wide"]) == candidate.estimated_size_bytes
-    assert async_sql_driver.execute_query.await_count == 3
+    assert async_sql_driver.execute_query.await_count == 4
+    probe = async_sql_driver.execute_query.await_args_list[-2]
+    assert "pg_catalog.pg_type" in probe.args[0] and probe.kwargs["force_readonly"]
 
 
 @pytest.mark.asyncio

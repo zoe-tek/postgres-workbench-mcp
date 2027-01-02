@@ -1,5 +1,15 @@
 # Release notes
 
+## Unreleased — 0.5.1
+
+- Restricted mode checks qualified row references against the function catalog. A conflicting function name can require an unqualified column reference.
+- Top queries, resource fractions and advisor workloads now use statistics for the connected database only.
+- Table constraints use relation identity and declared key order, including for roles with table-level SELECT.
+- Submit one statement to `explain_query` and one SELECT per query to `analyze_query_indexes`. Workload parsing preserves quoted names and literal case.
+- The optional LLM advisor requests `gpt-5.4-mini`. DTA remains local and is still the default.
+
+No configuration migration is required. Before upgrading, test your queries and permissions on a disposable database. If you use the experimental advisor, verify model access on your configured endpoint. To roll back, restore your previous verified package or image and configuration; the earlier restrictions on workload isolation and SQL validation will apply.
+
 ## 0.5.0
 
 Postgres Workbench MCP 0.5.0 supports Python 3.12 or later and PostgreSQL 15–19. Both `postgres-workbench-mcp` and `postgres-mcp` remain available.

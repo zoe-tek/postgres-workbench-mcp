@@ -52,7 +52,9 @@ async def test_select_with_join(safe_driver, mock_sql_driver):
     WHERE orders.status = 'pending'
     """
     await safe_driver.execute_query(query)
-    mock_sql_driver.execute_query.assert_awaited_once_with("/* crystaldba */ " + query, params=None, force_readonly=True)
+    probe, _ = mock_sql_driver.execute_query.await_args_list
+    assert "pg_catalog.pg_type" in probe.args[0] and probe.kwargs["force_readonly"]
+    mock_sql_driver.execute_query.assert_awaited_with("/* crystaldba */ " + query, params=None, force_readonly=True)
 
 
 @pytest.mark.asyncio
@@ -345,7 +347,9 @@ async def test_complex_index_metadata_select(safe_driver, mock_sql_driver):
     GROUP BY indexrelid, indisunique, indisprimary
     HAVING COUNT(array_agg(attname)) > 1"""
     await safe_driver.execute_query(query)
-    mock_sql_driver.execute_query.assert_awaited_once_with("/* crystaldba */ " + query, params=None, force_readonly=True)
+    probe, _ = mock_sql_driver.execute_query.await_args_list
+    assert "pg_catalog.pg_type" in probe.args[0] and probe.kwargs["force_readonly"]
+    mock_sql_driver.execute_query.assert_awaited_with("/* crystaldba */ " + query, params=None, force_readonly=True)
 
 
 @pytest.mark.asyncio

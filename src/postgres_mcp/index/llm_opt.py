@@ -153,9 +153,8 @@ class LLMOptimizerTool(IndexTuningBase):
                 remaining_attempts_prompt = ""
 
             response = client.chat.completions.create(
-                model="gpt-4o",
+                model="gpt-5.4-mini",
                 response_model=IndexingAlternative,
-                temperature=1.2,
                 messages=[
                     {"role": "system", "content": "You are a helpful assistant that generates index recommendations for a given workload."},
                     {
