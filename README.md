@@ -2,7 +2,7 @@
 
 An independent fork of [Crystal DBA’s Postgres MCP Pro](https://github.com/crystaldba/postgres-mcp).
 
-**0.5.0rc3 is a release candidate for evaluation.** See the [release notes](CHANGELOG.md) for changes and rollback guidance. Start with stdio, a disposable database and a dedicated read-only role. For shared HTTP deployments, configure [authentication](#http-authentication) and TLS.
+**Version 0.5.0.** See the [release notes](CHANGELOG.md) for changes and rollback guidance. Start with stdio, a disposable database and a dedicated read-only role. For shared HTTP deployments, configure [authentication](#http-authentication) and TLS.
 
 <div align="center">
 
@@ -43,10 +43,10 @@ For additional background on the original project, see [Crystal DBA’s launch p
 
 ### Installation
 
-Use PostgreSQL 15–19 and a dedicated role with read access to the schemas you intend to expose. To evaluate a shared RC3 wheel before publication, verify its SHA-256 against the supplied checksum and install it with Python 3.12 or later:
+Use PostgreSQL 15–19 and a dedicated role with read access to the schemas you intend to expose. To install a downloaded wheel, verify its SHA-256 against the supplied checksum and install it with Python 3.12 or later:
 
 ```bash
-uv tool install ./postgres_workbench_mcp-0.5.0rc3-py3-none-any.whl
+uv tool install ./postgres_workbench_mcp-0.5.0-py3-none-any.whl
 postgres-workbench-mcp --help
 ```
 
@@ -57,8 +57,8 @@ The registry commands and Kubernetes example below require publication of the co
 Pull the versioned image. For an MCP client using stdio, pass `DATABASE_URI` from the environment and keep stdin open with `-i`.
 
 ```bash
-docker pull ghcr.io/zoe-tek/postgres-workbench-mcp:0.5.0rc3
-docker run --rm -i -e DATABASE_URI ghcr.io/zoe-tek/postgres-workbench-mcp:0.5.0rc3
+docker pull ghcr.io/zoe-tek/postgres-workbench-mcp:0.5.0
+docker run --rm -i -e DATABASE_URI ghcr.io/zoe-tek/postgres-workbench-mcp:0.5.0
 ```
 
 #### Python
@@ -66,9 +66,9 @@ docker run --rm -i -e DATABASE_URI ghcr.io/zoe-tek/postgres-workbench-mcp:0.5.0r
 With Python 3.12 or later, install the package into an isolated tool environment using either command:
 
 ```bash
-uv tool install 'postgres-workbench-mcp==0.5.0rc3'
+uv tool install 'postgres-workbench-mcp==0.5.0'
 # Or, with pipx:
-pipx install 'postgres-workbench-mcp==0.5.0rc3'
+pipx install 'postgres-workbench-mcp==0.5.0'
 ```
 
 Both `postgres-workbench-mcp` and `postgres-mcp` start the server. Run `postgres-workbench-mcp --help` to verify the installation.
@@ -125,7 +125,7 @@ You will now edit the `mcpServers` section of the configuration file.
         "--rm",
         "-e",
         "DATABASE_URI",
-        "ghcr.io/zoe-tek/postgres-workbench-mcp:0.5.0rc3",
+        "ghcr.io/zoe-tek/postgres-workbench-mcp:0.5.0",
         "--access-mode=restricted"
       ],
       "env": {
@@ -150,7 +150,7 @@ The Postgres Workbench MCP Docker image will automatically remap the hostname `l
       "command": "uvx",
       "args": [
         "--from",
-        "postgres-workbench-mcp==0.5.0rc3",
+        "postgres-workbench-mcp==0.5.0",
         "postgres-workbench-mcp",
         "--access-mode=restricted"
       ],
@@ -230,7 +230,7 @@ For example, with Docker run:
 ```bash
 docker run -p 127.0.0.1:8000:8000 \
   -e DATABASE_URI=postgresql://username:password@localhost:5432/dbname \
-  ghcr.io/zoe-tek/postgres-workbench-mcp:0.5.0rc3 --access-mode=restricted --transport=sse
+  ghcr.io/zoe-tek/postgres-workbench-mcp:0.5.0 --access-mode=restricted --transport=sse
 ```
 
 The image's entrypoint adds `--sse-host=0.0.0.0` for the SSE transport, so the server listens on all interfaces inside the container and can be reached through the published port.
@@ -349,7 +349,7 @@ For example, in Docker Compose, where another container connects to the server a
 ```yaml
 services:
   postgres-mcp-server:
-    image: ghcr.io/zoe-tek/postgres-workbench-mcp:0.5.0rc3
+    image: ghcr.io/zoe-tek/postgres-workbench-mcp:0.5.0
     environment:
       DATABASE_URI: postgresql://username:password@db:5432/dbname
     command: ["--access-mode=restricted", "--transport=sse", "--allowed-hosts=postgres-mcp-server"]
